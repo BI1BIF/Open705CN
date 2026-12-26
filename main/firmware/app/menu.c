@@ -63,7 +63,7 @@ enum { I_BL, I_THEME, I_HOME, I_UISET, I_KEYS, I_AA,
        I_BTHS, I_HSSCAN, I_HSCONN, I_HSDISC, I_HSAUTO, I_HSAF, I_HSLVL, I_HSMIC, I_HSPTT, I_HSTOT, I_HSIDLE, I_HSSTAT,
        I_TMSRC, I_TMGPS, I_TMNTP, I_TMNTPSYNC, I_TMDCF, I_TMECZ, I_TMSTAT, I_TMSGPS, I_TMSNTP, I_TMSDCF, I_TMSECZ,
        I_SPCALL, I_SPGRID, I_SPPSK, I_SPWSPR, I_SPLOC, I_SPSTAT,        /* 20261218: MENU > Spots */
-       I_SPLIT, I_QSPLIT, I_SPLITOFS, I_RIT, I_DTX, I_RITHZ, I_SENDOUT, I_SENDIN, I_TXDHF, I_TXD50, I_TXD144, I_TXD430, I_TXAIR, I_TXREG, I_TXPMR, I_FMTM, I_FMTONE, I_FMDCS, I_FMDCSP, I_DATV, I_MOTION, I_GPSSCR, I_APO, I_BLT, I_MPEAK, I_CIVADDR, I_CIVTRV, I_CIVECHO, I_CIVDGPUSH, I_BTECHO, I_CIVXVRF, I_APRS0, I_APRS_END = I_APRS0 + 32, I_OTA, I_OTACHK, I_OTAREL, I_OTAVAR, I_OTAGET, I_OTASTAT, I_FMR, I_FM0, I_FM_END = I_FM0 + 24, I_RECG, I_REC, I_RECSTAT, I_RECTX, I_RECSPLIT, I_RECLIST, I_RECSTOP, I_RECF0, I_RECF_END = I_RECF0 + 12, I_MICUD, I_MICA, I_MICB, I_CESSB, I_CESSBL, I_NITEMS };   /* (20261225: HM-243 keys; issue 12: CESSB, CESSB level) */   /* (20261225: FM / repeater / memories, fmrep.c) */   /* (20261224: the online update) */   /* (20261218: MENU > APRS, aprs.c)   /* (20261218v29: the SEND jack, TX delay) */   /* (20261218: MENU > Time; split, RIT / dTX) */   /* (20261216v05: the headset) */   /* (M4: WLAN, Bluetooth; v04: WLAN mode, scan, access point) */
+       I_SPLIT, I_QSPLIT, I_SPLITOFS, I_RIT, I_DTX, I_RITHZ, I_SENDOUT, I_SENDIN, I_TXDHF, I_TXD50, I_TXD144, I_TXD430, I_TXAIR, I_TXREG, I_TXPMR, I_FMTM, I_FMTONE, I_FMDCS, I_FMDCSP, I_DATV, I_MOTION, I_GPSSCR, I_APO, I_BLT, I_MPEAK, I_CIVADDR, I_CIVTRV, I_CIVECHO, I_CIVDGPUSH, I_BTECHO, I_CIVXVRF, I_APRS0, I_APRS_END = I_APRS0 + 32, I_OTA, I_OTACHK, I_OTAREL, I_OTAVAR, I_OTAGET, I_OTASTAT, I_FMR, I_FM0, I_FM_END = I_FM0 + 24, I_RECG, I_REC, I_RECSTAT, I_RECTX, I_RECSPLIT, I_RECLIST, I_RECSTOP, I_RECF0, I_RECF_END = I_RECF0 + 12, I_MICUD, I_MICA, I_MICB, I_CESSB, I_CESSBL, I_BTPAIR, I_NITEMS };   /* (20261225: HM-243 keys; issue 12: CESSB, CESSB level) */   /* (20261225: FM / repeater / memories, fmrep.c) */   /* (20261224: the online update) */   /* (20261218: MENU > APRS, aprs.c)   /* (20261218v29: the SEND jack, TX delay) */   /* (20261218: MENU > Time; split, RIT / dTX) */   /* (20261216v05: the headset) */   /* (M4: WLAN, Bluetooth; v04: WLAN mode, scan, access point) */
 enum { I_CHG = I_NITEMS + 1 };                                 /* 20261216: MENU > System "Charger" (read only; an id past I_NITEMS, it[] has room) */
 #define NET_ID(id) (((id) >= I_CIVADDR && (id) <= I_CIVXVRF) || ((id) >= I_WLON && (id) <= I_HSSTAT) || ((id) >= I_TMSRC && (id) <= I_SPSTAT) || ((id) >= I_SENDOUT && (id) <= I_TXREG))   /* (20261218v29: + the SEND jack keys, txair) */   /* (20261218: + MENU > Time and MENU > Spots, the RT-core's keys too) */   /* (v21: the Equalizer group; v24: I_FIL = FIL1..3 for the MULTI pop-up, in no group) */
 #define EQ_K(id) ((id) >= I_EQRXON)                                 /* v21: 0 TX, 1 RX */
@@ -171,6 +171,7 @@ static void build(void)
     add(G_BT, K_BOOL, I_BTCTRL, "Control", 0); add(G_BT, K_BOOL, I_BTPTT, "CI-V PTT", 0); add(G_BT, K_RO, I_BTSTAT, "Status", 0);                       /* v24: the MULTI pop-up's FIL1..3 (the mode's filter, as the FIL key) */
     add(G_BT, K_ACT, I_BTHS, "Headset", 0);                        /* 20261216v05: MENU > Bluetooth > Headset (the RT-core's bths* keys) */
     add(G_BT, K_BOOL, I_BTECHO, "CI-V echo back", 0);               /* 20261223v04: the RT-core's btecho (stock Data Device Set > Serialport Function: CI-V Echo Back ON / OFF); last, after Headset */
+    add(G_BT, K_ACT, I_BTPAIR, "Pairing (120 s)", 0);              /* 20261224: the pairing window (as the console's `bt discoverable`); last: the rows before keep their places */
     add(G_BTHS, K_ENUM, I_HSSCAN, "Search", 0); add(G_BTHS, K_ACT, I_HSCONN, "Connect", 0); add(G_BTHS, K_ACT, I_HSDISC, "Disconnect", 0);
     add(G_BTHS, K_BOOL, I_HSAUTO, "Auto connect", 0); add(G_BTHS, K_ENUM, I_HSAF, "Audio", 0); add(G_BTHS, K_INT, I_HSLVL, "AF level", 0);
     add(G_BTHS, K_INT, I_HSMIC, "Mic gain (dB)", 0);                /* 20261216v07: bthsmic, the IF-DSP's BT MOD gain (7E 0A) */
@@ -237,6 +238,13 @@ static void net_cmd(int put, const char *k, const char *v)
     app_cmd(put ? O705_MSG_SETTINGS_PUT : O705_MSG_SETTINGS_GET, kv, sizeof kv, 0);
     memset(kv, 0, sizeof kv);                                       /* (a password: no copy left on the stack) */
 }
+static int bt_stat_has(const char *w)                               /* 20261224: btstat contains w (MENU > Bluetooth > Pairing) */
+{
+    for (const char *h = rad_bt_stat; *h; h++) { const char *a = h, *b = w; while (*b && *a == *b) { a++; b++; } if (!*b) return 1; }
+    return 0;
+}
+#define bt_pairing_on() bt_stat_has("pairing on")
+#define bt_ready() (bt_stat_has("ready") || bt_stat_has("link from"))   /* (btsvc_stat: READY with or without a data link) */
 static void net_put(const char *k, const char *v)                  /* one key to the RT-core (stored + applied there) */
 {
     net_cmd(1, k, v);
@@ -589,7 +597,7 @@ static void enum_info(int id, int *n)
     case I_MRATE: *n = N(v_mrate); break;
     case I_XPROF: *n = 4; break;
     case I_CIVXVRF: *n = 2; break;                                   /* 20261223v04: IF / RF */
-    case I_CWMODE: *n = 4; break;
+    case I_CWMODE: *n = 5; break;
     case I_TXTMO: *n = N(v_tmo); break;
     case I_3DROWS: *n = N(v_rows3d); break;                       /* 20261219v11: up to 192 (owner: density in depth) */
     case I_3DDEPTH: case I_3DAMP: *n = 4; break;
@@ -969,7 +977,7 @@ static void label(int id, int v, char *o, int cap)                /* the text of
     case I_XTXD: if (v) snprintf_(o, cap, "%d ms", v); else snprintf_(o, cap, "0 (off)"); return;
     case I_XPWR: if (v) snprintf_(o, cap, "%d mW", v); else snprintf_(o, cap, "0 (TX inhibited)"); return;
     case I_AFSTART: snprintf_(o, cap, "%d", v); return;
-    case I_CWMODE: { static const char *const m[4] = { "straight", "bug", "iambic A", "iambic B" }; snprintf_(o, cap, "%s", m[v & 3]); } return;
+    case I_CWMODE: { static const char *const m[5] = { "straight", "bug", "iambic A", "iambic B", "ultimatic" }; snprintf_(o, cap, "%s", m[(unsigned)v < 5 ? v : 3]); } return;
     case I_CWWPM: snprintf_(o, cap, "%d wpm", v); return;
     case I_3DROWS: snprintf_(o, cap, "%d lines", v_rows3d[v >= 0 && v < N(v_rows3d) ? v : 2]); return;
     case I_3DDEPTH: case I_3DAMP: snprintf_(o, cap, "%d %%", id == I_3DDEPTH ? v_depth3d[v & 3] : v_amp3d[v & 3]); return;
@@ -1254,6 +1262,7 @@ void rad_menu_val(int i, char *o, int cap)
                 if (it[k].id == I_REC) { snprintf_(o, cap, "%s", rec_ui_on == 1 ? "RECORDING - tap: stop" : "tap: start"); return; }   /* 20261225 */
                 if (it[k].id == I_RECSTOP) { snprintf_(o, cap, "%s", rec_ui_on == 2 ? "tap: stop" : "nothing playing"); return; }
                 if (it[k].id >= I_RECF0 && it[k].id < I_RECF_END) { rec_ui_row(it[k].id - I_RECF0, o, cap); return; }
+                if (it[k].id == I_BTPAIR) { snprintf_(o, cap, "%s", bt_pairing_on() ? "visible - tap: stop" : bt_ready() ? "tap: visible 120 s" : "needs Bluetooth ready"); return; }   /* 20261224 */
                 snprintf_(o, cap, "%s", it[k].id == I_RX ? (rad_on ? "ON - tap: off" : "off - tap: on") : it[k].id == I_HSCONN ? "tap: paired / last headset" : it[k].id == I_HSDISC ? "tap" : it[k].id == I_OTACHK ? "tap: check now" : "open"); return;
     case K_STR: str_shown(it[k].id, o, cap); return;
     case K_INT: case K_NUM: case K_ENUM: case K_BOOL: case K_IMG:
@@ -1378,6 +1387,9 @@ void rad_menu_do(int i, int dir)
         case I_RECLIST: set_grp = G_RECL; rad_sel = 0; rad_menu_page = 0; rec_ui_list(); break;
         case I_RECSTOP: rec_ui_stop_play(); break;
         case I_OTACHK: net_put("otacheck", "1"); ota_st = 1; ota_n = 0; ota_pick = -1; ota_var = 0; rad_say("reading the GitHub release list ..."); break;
+        case I_BTPAIR: if (!bt_ready()) { rad_say("Bluetooth not ready - Bluetooth on, wait for Status: ready"); net_stat_t = 0; break; }   /* 20261224 */
+                       { int on = !bt_pairing_on(); net_put("btdisc", on ? "1" : "0");
+                         rad_say(on ? "Bluetooth: visible for pairing 120 s" : "Bluetooth: pairing off"); } break;
         case I_HSCONN: net_put("bthsconn", "1"); rad_say("headset: connecting"); break;
         case I_HSDISC: net_put("bthsdisc", "1"); rad_say("headset: disconnecting"); break;
         case I_TMNTPSYNC: net_put("ntpsync", "1"); rad_say("NTP: request sent (MENU > WLAN must be a joined station)"); break;   /* 20261218 */
@@ -1792,7 +1804,7 @@ void set_load_key(const char *kv)           /* "key=value" (EV_SETTING); "key=" 
     else if (streq(k, "amp3d") && num(v, 20, 90, &x)) rad_3d_amp = x;
     else if (k[0] == 'x' && k[1] == 'v' && k[2] == 't' && k[3] == 'r' && k[4] >= '1' && k[4] <= '4' && !k[5]) set_xvtr_parse(k[4] - '1', v);
     else if (streq(k, "cwprac") && num(v, 0, 1, &x)) { app_cwset.practice = (uint8_t)x; cw_send(); }
-    else if (streq(k, "cwmode") && num(v, 0, 3, &x)) { app_cwset.mode = (uint8_t)x; cw_send(); }
+    else if (streq(k, "cwmode") && num(v, 0, 4, &x)) { app_cwset.mode = (uint8_t)x; cw_send(); }
     else if (streq(k, "cwwpm") && num(v, 5, 50, &x)) { app_cwset.wpm = (uint8_t)x; cw_send(); }
     else if (streq(k, "cwweight") && num(v, 25, 75, &x)) { app_cwset.weight = (uint8_t)x; cw_send(); }
     else if (streq(k, "cwratio") && num(v, 28, 45, &x)) { app_cwset.ratio = (uint8_t)x; cw_send(); }

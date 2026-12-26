@@ -303,6 +303,34 @@ def t_pair_civ():
 
 
 @test
+def t_radio_module():
+    """20261224: the module as on a real IC-705 (m_bt_model radio_module, seen with `bt mon on`): the start-up 28 00 answered 28 01 ->
+    pairing reception stays off (the answer completes the request, its byte is not the state - as stock 1.40); `bt discoverable` (28 01
+    answered 28 00) -> on, the phone pairs; the data link reported by 16 only (no 1F) carries CI-V; 17 (no 20) ends the session"""
+    bad = []
+    s = rx_session(profile(name="OPEN705-T"), model=lambda m: setattr(m, "radio_module", True))
+    m = s.bt
+    ok(wait_ready(s), "not READY: state %s log %s" % (state(s), btlog(s)), bad)
+    s.run_for(0.5)
+    t = con(s, "bt status")
+    ok("pairing reception off" in t.lower() or "pairing reception OFF" in t, "after start-up (28 00 answered 28 01): %r" % t[-500:], bad)
+    k = len(m.frames)
+    m.incoming_pair(PH_BD); s.run_for(1.5)
+    ok("06 01" in sent(m, k) and m.paired_idx(PH_BD) < 0, "pairing outside the window: %s" % sent(m, k), bad)
+    pair_phone(s, bad)
+    st = get(s, "btstat")
+    ok(st.endswith(", pairing on"), "btstat %r (28 01 answered 28 00: still on)" % st, bad)
+    link_up(s, bad)
+    st0 = rxrig.app_state(s)
+    r = civ(s, fe(0x03))
+    ok(r == bytes([0xFE, 0xFE, 0xE0, 0xA4, 0x03] + freq_bcd(st0["hz"]) + [0xFD]), "CI-V 03 over a 16-only link: %s" % r.hex(), bad)
+    m.set_data_link(False)
+    ok(run_until(s, lambda: "data link ended" in s.ram_log(), 1.5), "17 (no 20): the session not ended: %s" % btlog(s), bad)
+    stall_ok(s, bad); common(s, bad)
+    return dict(passed=not bad, bad=bad, **stats(s))
+
+
+@test
 def t_pin():
     """a legacy PIN pairing (type 0, old headset): answered 06 00 <btpin>; the PIN in no log line / console text; `bt status` and
     SETTINGS_GET say only ***"""
@@ -476,6 +504,43 @@ def t_menu():
     ok(s.u32("net_puts") == 2, "SETTINGS_PUT of BT keys from the menu: %d (want 2: pin, bt)" % s.u32("net_puts"), bad)
     stall_ok(s, bad); common(s, bad)
     return dict(passed=not bad, bad=bad, rows=r[:6], pin_editor=e_pin, status=r2[1], **stats(s))
+
+
+@test
+def t_menu_pair():
+    """20261224: MENU > Bluetooth (2/2) > Pairing (120 s) by touch: refused before READY (no 28 01), then on READY one tap = 28 01,
+    the Status row "pairing on (N s)", a numeric-comparison pairing accepted (06 00, paired), a second tap = 28 00 and a later
+    pairing refused (06 01); the rows before it (Status, Headset, CI-V echo back) keep their places"""
+    bad = []
+    s = rx_session((), model=lambda m: (setattr(m, "pin_peer", True), setattr(m, "pin", FIX_PIN.encode())))   # (OLD_BD: the second peer)
+    m = s.bt
+    s.run_for(0.5)
+    U.menu_key(s); U.tap(s, *U.MENU_TILE[12]); U.tap(s, *U.GROUP_NEXT)
+    r = U.rows(s)
+    ok(r[0] == "MENU > Bluetooth (2/2)" and r[1].startswith("Status") and r[2].startswith("Headset") and r[3].startswith("CI-V echo back") and r[4].startswith("Pairing (120 s)"),
+       "Bluetooth page 2 %r" % r[:5], bad)
+    U.tap(s, *U.list_row(3)); s.run_for(0.5)                      # Bluetooth off: the request is refused, nothing to the module
+    ok(not any(c == 0x28 for c, _ in m.frames), "28 sent with Bluetooth off: %s" % sent(m), bad)
+    ok(con(s, "bt on") and wait_ready(s), "not READY: %s %s" % (state(s), btlog(s)), bad)
+    s.run_for(2.5)
+    n = len(m.frames)
+    U.tap(s, *U.list_row(3)); s.run_for(0.6)
+    ok("28 01" in sent(m, n), "Pairing tap: no 28 01: %s log %s" % (sent(m, n), btlog(s)), bad)
+    s.run_for(2.5)
+    r2 = U.rows(s)
+    ok(r2[4].startswith("Pairing (120 s)") and "visible" in r2[4] and get(s, "btstat").endswith(", pairing on"), "rows while visible %r / %r" % (r2[:5], get(s, "btstat")), bad)
+    n = len(m.frames)
+    m.incoming_pair(PH_BD); s.run_for(1.5)
+    ok("06 00" in sent(m, n) and m.paired_idx(PH_BD) >= 0, "pairing in the window: %s log %s" % (sent(m, n), btlog(s)), bad)
+    s.run_for(2.5)
+    n = len(m.frames)
+    U.tap(s, *U.list_row(3)); s.run_for(0.6)
+    ok("28 00" in sent(m, n), "second tap: no 28 00: %s" % sent(m, n), bad)
+    n = len(m.frames)
+    m.incoming_pair(OLD_BD); s.run_for(1.5)
+    ok(any(x.startswith("06 01") for x in sent(m, n)) and m.paired_idx(OLD_BD) < 0, "pairing after the window closed: %s" % sent(m, n), bad)
+    stall_ok(s, bad); common(s, bad)
+    return dict(passed=not bad, bad=bad, rows=r[:5], visible=r2[1], **stats(s))
 
 
 # ================================================================ 20261216v06: the Bluetooth HEADSET (docs/BT_HEADSET_PLAN.md 8)

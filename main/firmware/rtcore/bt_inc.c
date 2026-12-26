@@ -223,7 +223,10 @@ const uint8_t *bti_reply(int *n) { *n = rep_n; return rep; }
 int bti_radio(void) { return bt.up && bt.radio; }
 void bti_radio_set(int on) { bt.radio = (uint8_t)(on != 0); if (!on) bt.discoverable = 0; }
 int bti_discoverable(void) { return bt.up && bt.discoverable; }
+void bti_disc_set(int on) { bt.discoverable = (uint8_t)(on != 0); }  /* 20261224: as stock - the 28 answer only completes the request */
 int bti_datalink(void) { return bt.up && bt.datalink; }
+void bti_mon(int on) { bt.mon = (uint8_t)(on != 0); }                 /* 20261224: `bt mon on|off` - every module frame into the log */
+int bti_raw(const uint8_t *p, int n) { return n < 1 ? -1 : bti_req(p[0], p + 1, n - 1, 0xFF); }   /* 20261224: `bt raw <hex>` (cmd + payload; the answer: the trace) */
 int bti_auth(uint8_t *type) { if (bt.up && bt.auth_pending) { *type = bt.auth_type; return 1; } return 0; }
 int bti_auth_answer(int accept, const char *pin)
 {
