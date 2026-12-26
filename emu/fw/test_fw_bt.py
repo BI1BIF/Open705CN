@@ -478,6 +478,43 @@ def t_menu():
     return dict(passed=not bad, bad=bad, rows=r[:6], pin_editor=e_pin, status=r2[1], **stats(s))
 
 
+@test
+def t_menu_pair():
+    """20261224: MENU > Bluetooth (2/2) > Pairing (120 s) by touch: refused before READY (no 28 01), then on READY one tap = 28 01,
+    the Status row "pairing on (N s)", a numeric-comparison pairing accepted (06 00, paired), a second tap = 28 00 and a later
+    pairing refused (06 01); the rows before it (Status, Headset) keep their places"""
+    bad = []
+    s = rx_session((), model=lambda m: (setattr(m, "pin_peer", True), setattr(m, "pin", FIX_PIN.encode())))   # (OLD_BD: the second peer)
+    m = s.bt
+    s.run_for(0.5)
+    U.menu_key(s); U.tap(s, *U.MENU_TILE[12]); U.tap(s, *U.GROUP_NEXT)
+    r = U.rows(s)
+    ok(r[0] == "MENU > Bluetooth (2/2)" and r[1].startswith("Status") and r[2].startswith("Headset") and r[3].startswith("Pairing (120 s)"),
+       "Bluetooth page 2 %r" % r[:4], bad)
+    U.tap(s, *U.list_row(2)); s.run_for(0.5)                      # Bluetooth off: the request is refused, nothing to the module
+    ok(not any(c == 0x28 for c, _ in m.frames), "28 sent with Bluetooth off: %s" % sent(m), bad)
+    ok(con(s, "bt on") and wait_ready(s), "not READY: %s %s" % (state(s), btlog(s)), bad)
+    s.run_for(2.5)
+    n = len(m.frames)
+    U.tap(s, *U.list_row(2)); s.run_for(0.6)
+    ok("28 01" in sent(m, n), "Pairing tap: no 28 01: %s log %s" % (sent(m, n), btlog(s)), bad)
+    s.run_for(2.5)
+    r2 = U.rows(s)
+    ok(r2[3].startswith("Pairing (120 s)") and "visible" in r2[3] and get(s, "btstat").endswith(", pairing on"), "rows while visible %r / %r" % (r2[:4], get(s, "btstat")), bad)
+    n = len(m.frames)
+    m.incoming_pair(PH_BD); s.run_for(1.5)
+    ok("06 00" in sent(m, n) and m.paired_idx(PH_BD) >= 0, "pairing in the window: %s log %s" % (sent(m, n), btlog(s)), bad)
+    s.run_for(2.5)
+    n = len(m.frames)
+    U.tap(s, *U.list_row(2)); s.run_for(0.6)
+    ok("28 00" in sent(m, n), "second tap: no 28 00: %s" % sent(m, n), bad)
+    n = len(m.frames)
+    m.incoming_pair(OLD_BD); s.run_for(1.5)
+    ok(any(x.startswith("06 01") for x in sent(m, n)) and m.paired_idx(OLD_BD) < 0, "pairing after the window closed: %s" % sent(m, n), bad)
+    stall_ok(s, bad); common(s, bad)
+    return dict(passed=not bad, bad=bad, rows=r[:4], visible=r2[1], **stats(s))
+
+
 # ================================================================ 20261216v06: the Bluetooth HEADSET (docs/BT_HEADSET_PLAN.md 8)
 # The model's third-party HFP peer "OpenComm" (m_bt_model hfp_peer: CoD 04 04 24, SSP numeric comparison). The RT-core's keys:
 # bthsauto / bthsaf / bthslvl / bthsptt / bthstot / bthsidle (stored, block S), actions bthsscan=1 / bthspick=<n> / bthsconn=1 /

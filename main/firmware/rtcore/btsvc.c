@@ -340,6 +340,11 @@ static void hs_step(void)                   /* READY, no request awaited: the he
         return;
     }
 }
+static void pair_window(int on)             /* 20261224: the pairing window - console `bt discoverable [on|off]` and MENU > Bluetooth > Pairing */
+{
+    if (on) { V.want_disc = 1; V.disc_until = (ms_now() + DISC_WINDOW_MS) | 1u; log_printf("bt: pairing window opened (%u s)", DISC_WINDOW_MS / 1000u); }
+    else { V.want_disc = 0; V.disc_until = 0; }
+}
 int btsvc_hs_action(const char *kv)         /* SETTINGS_PUT of an action key (btcfg_check said 2) */
 {
     const char *v = kv; int x = 0;
@@ -347,6 +352,7 @@ int btsvc_hs_action(const char *kv)         /* SETTINGS_PUT of an action key (bt
     if (*v) v++;
     for (const char *q = v; *q >= '0' && *q <= '9'; q++) x = x * 10 + (*q - '0');
     if (V.st != S_READY) return O705_ESTATE;
+    if (kv[2] == 'd') { pair_window(x == 1); return O705_OK; }    /* 20261224: btdisc (the application only: an external session may not SETTINGS_PUT) */
     if (kv[4] == 's' && kv[5] == 'c') {                             /* bthsscan */
         if (H.st == H_CONN || H.st == H_CONNECT || H.st == H_PAIR) return O705_EBUSY;
         if (H.st != H_SEARCH) H.want_scan = 1;
@@ -624,12 +630,12 @@ int btsvc_console(const char *arg, char *o, int cap)
     }
     if (streq(arg, "discoverable") || streq(arg, "discoverable on")) {
         if (V.st != S_READY) return snprintf_(o, cap, "bt: not ready (state %s): bt on first", st_name[V.st]);
-        V.want_disc = 1; V.disc_until = (ms_now() + DISC_WINDOW_MS) | 1u;
+        pair_window(1);
         return snprintf_(o, cap, "bt: pairing reception on for %u s (a numeric-comparison / passkey pairing is accepted%s)",
                          DISC_WINDOW_MS / 1000u, bt_cfg.has_pin ? ", a PIN pairing gets the PIN of MENU > Bluetooth" : "; a PIN pairing is refused: no PIN set in MENU > Bluetooth");
     }
     if (streq(arg, "discoverable off")) {
-        V.want_disc = 0; V.disc_until = 0;
+        pair_window(0);
         return snprintf_(o, cap, "bt: pairing reception off");
     }
     return snprintf_(o, cap, "bt: usage: bt status | bt on | bt off | bt discoverable [on|off]   (RAM only)");
