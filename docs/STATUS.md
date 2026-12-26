@@ -1,5 +1,16 @@
 > **2026-12-17 restructure:** the sources moved into one directory per chip; paths in the history below are the old ones. Old -> new: `boot/` -> `main/bootloader/start/`, `svc/` -> `main/bootloader/core/`, `fw/` -> `main/firmware/`, `diag/` -> `main/diag/`, `inst/` -> `main/installer/`, `drv/` -> `main/drivers/`, `digi/` -> `main/digi/`, `probes/` -> `main/probes/`, `fonts/` -> `main/fonts/`, `subcpu/` -> `sub/`, `ifdsp/` -> `dsp/`, root scripts (`build*.sh`, `test_all.sh`, `run_tests.sh`, `run_qemu.sh`, `dk.sh`) -> `scripts/`; `fpga/`, `emu/`, `tools/` stay.
 
+# fw 20261226v04: charging while off - a supply present at the power-off wakes the radio on its unplug (2026-12-26)
+
+- The v60 limitation: full with DC left in, then DC unplugged and plugged in again, did not wake the radio (a present supply was not
+  armed: no falling edge at the entry, none possible later). Now DC / USB are always armed; a supply present at the entry on the RISING
+  edge (DSESR bit set; DCIN / /VBUS active low, SM p80 Q192 + IC191). The unplug wakes the radio for a moment (charge-only start, no
+  supply: back to standby, the line armed on the plug-in), the next plug-in charges. `charger off` still arms the POWER key only.
+- Tests (RED on v03): fw-power off_charge_ends (full: DSSSR 2408, DSESR 0008), wake_key (POWER held), key_off (dead_end: 2408 / 2008),
+  fw-boot charge_only (2408 / 2008).
+- v0.12 released (tag v0.12 = 30599e0, CI published 10 assets, sums reproduced locally twice); the owner's radio took it by OTA
+  (`ota get v0.12`), running 20261226v03 e8c802723b04.
+
 # fw 20261226v03: one firmware - charging while off + HM-243 keys + one MUTE + CESSB (branch combo, 2026-12-26)
 
 - **Owner 2026-12-25/26:** "zrób jeden firmware z ładowaniem i HM-243", then "zrób merge CESSB". combo = charge-off (v60, below) +

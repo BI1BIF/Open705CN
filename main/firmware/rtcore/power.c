@@ -43,11 +43,12 @@
  *     - otherwise deep standby (v08, main/diag/m_power.c deep_standby): the charger left INHIBITED first (ChargeOption0 bit 0, ICOM's image
  *       for "not charging", profile off), every port-mode pin an input, DSSSR / DSESR / DSFR, STBCR1 = STBY | DEEP, WFI.
  *    Wake sources (DSSSR, falling edges in DSESR; stock FUN_20078278 / diag arm 2418 = /VBUS 2000, POWER 0400, BTDET 0010, DCIN 0008):
- *    the POWER key always; DCIN only when the DC jack is NOT powered at the entry, /VBUS only when no USB supply is there, BTDET only
- *    when no pack is fitted and a supply is (a line already low at the entry is not armed: no wake again at once, whatever the edge
- *    logic does); `charger off` = the POWER key only. So: off on the pack alone -> plugging DC / USB in wakes the radio to charge; off
- *    with the pack full and DC still there -> only POWER (and USB) wake it: no periodic re-check (diag / stock have no timer wake
- *    either; ICOM's "again below count 879" happens at the next start). A low-battery power-off is one with no supply: DC / USB armed,
+ *    the POWER key always; DCIN and /VBUS always, on the falling edge (plug-in) when that supply is absent at the entry and on the
+ *    RISING edge (its unplug) when it is present (20261226: before, a present supply was not armed, so after FULL with DC left in an
+ *    unplug + plug-in did not wake the radio); BTDET only when no pack is fitted and a supply is; `charger off` = the POWER key only.
+ *    So: off on the pack alone -> plugging DC / USB in wakes the radio to charge; off with the pack full and DC still there -> the DC
+ *    unplug wakes it for a moment (no supply: back to standby, DC now armed on the plug-in), the next plug-in charges. No periodic
+ *    re-check (diag / stock have no timer wake either; ICOM's "again below count 879" happens at the next start). A low-battery power-off is one with no supply: DC / USB armed,
  *    the charge-only start after such a wake charges, and with the supply gone it is back in standby within ~2 s (no loop: nothing
  *    present re-arms a wake).
  *
@@ -699,20 +700,28 @@ static void inhibit_now(void)                                   /* power-off: IC
 }
 
 /* 20261225: the wake sources for the deep standby now (3. above): the POWER key; each supply line / BTDET only while it is inactive */
+/* 20261226 (the limitation of v60: full with DC left in, then DC unplugged and plugged in again did not wake the radio, so it did not
+ * charge): a supply PRESENT at the entry is armed too, on the RISING edge (DCIN / /VBUS are active low, SM p80: DCIN through Q192 +
+ * IC191; DSESR bit = 1 rising). Its unplug wakes the radio for a moment: the charge-only start finds no supply and is back in deep standby
+ * with the line armed on the falling edge - the next plug-in wakes it to charge. */
+static uint16_t wake_rise;                  /* DSESR: the sources armed on the rising edge (their unplug) */
 static uint16_t wake_arm(void)
 {
     uint16_t w = WAKE_KEY;
+    wake_rise = 0;
     if (user_off) return w;
     sense_pins();
-    if (!P.dc) w |= WAKE_DC;
-    if (!P.vbus) w |= WAKE_USB;
+    w |= WAKE_DC | WAKE_USB;
+    if (P.dc) wake_rise |= WAKE_DC;
+    if (P.vbus) wake_rise |= WAKE_USB;
     if (!P.btdet && (P.dc || P.vbus)) w |= WAKE_PACK;
     return w;
 }
 static const char *wake_text(uint16_t w)
 {
-    static char b[32];
-    snprintf_(b, sizeof b, "POWER key%s%s%s", (w & WAKE_DC) ? ", DC" : "", (w & WAKE_USB) ? ", USB" : "", (w & WAKE_PACK) ? ", pack" : "");
+    static char b[48];
+    snprintf_(b, sizeof b, "POWER key%s%s%s%s%s", (w & WAKE_DC) ? ", DC" : "", (w & WAKE_DC & wake_rise) ? " (unplug)" : "",
+              (w & WAKE_USB) ? ", USB" : "", (w & WAKE_USB & wake_rise) ? " (unplug)" : "", (w & WAKE_PACK) ? ", pack" : "");
     return b;
 }
 
@@ -750,7 +759,7 @@ static void deep_standby(void)                                  /* (the radio al
     for (unsigned n = 1; n <= 11; n++) REG16(GPIO_PM(n)) = REG16(GPIO_PM(n)) | (uint16_t)~REG16(GPIO_PMC(n));     /* port-mode pins only */
     REG8(0xFCFF1802u) = REG8(0xFCFF1802u) & 0x3Fu;
     REG16(0xFCFF1804u) = wake;
-    REG16(0xFCFF1806u) = REG16(0xFCFF1806u) & (uint16_t)~WAKE_ALL;
+    REG16(0xFCFF1806u) = (uint16_t)((REG16(0xFCFF1806u) & (uint16_t)~WAKE_ALL) | wake_rise);       /* falling, except a supply present at the entry (its unplug) */
     d = REG16(DSFR); REG16(DSFR) = d & 0x8000u;
     REG8(0xFCFE0020u) = REG8(0xFCFE0020u) | 0x80u;
     REG8(0xFCFE0020u) = REG8(0xFCFE0020u) | 0x40u;

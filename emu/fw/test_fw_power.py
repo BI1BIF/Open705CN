@@ -72,8 +72,8 @@ def dead_end(s, bad):
     ok(not drv, "pins still driven in deep standby (their level would be kept by IOKEEP): %s" % drv[:8], bad)
     ok(not b.pwrs_on, "PWRS on", bad); ok(not b.wdt.running(), "watchdog running", bad)
     ok(b.sub.mode == 1 and b.sub.backlight == 0, "sub-CPU mode %d backlight %d" % (b.sub.mode, b.sub.backlight), bad)
-    ok(s.ds.r.get(DSSSR, 0) == 0x0400, "DSSSR %04x, want 0400 (POWER key only: no charger manager)" % s.ds.r.get(DSSSR, 0), bad)
-    ok(s.ds.r.get(DSESR, 0) & 0x2418 == 0, "DSESR %04x: wake edges must be falling" % s.ds.r.get(DSESR, 0), bad)
+    ok(s.ds.r.get(DSSSR, 0) == 0x2408, "DSSSR %04x, want 2408 (POWER key + DC + USB: 20261226, a supply present at the entry wakes on its unplug)" % s.ds.r.get(DSSSR, 0), bad)
+    ok(s.ds.r.get(DSESR, 0) & 0x2418 == 0x2008, "DSESR %04x: want 2008 (DC + USB present: rising = unplug)" % s.ds.r.get(DSESR, 0), bad)
     ok(s.ds.r.get(DSCTR, 0) & 0xC0 == 0, "DSCTR %02x" % s.ds.r.get(DSCTR, 0), bad)
     ok(not s.m.violations, "violations %s" % s.m.violations[:3], bad)
     charger_ok(s, bad)                      # (20261216: the manager may have written ICOM's values; inhibited at the end)
@@ -766,12 +766,13 @@ def dark(s, bad, what):
     ok(not extra, "%s: pins still driven while off: %s" % (what, extra[:8]), bad)
     ok(not standby(s), "%s: in deep standby (STBCR1 %02x) - it must charge" % (what, s.board.cpg.r.get(STBCR1, 0)), bad)
 
-def off_end(s, bad, wake, what):
-    """the deep-standby entry after charging while off: diag's end state, the charger inhibited, wake sources `wake`"""
+def off_end(s, bad, wake, what, rise=0):
+    """the deep-standby entry after charging while off: diag's end state, the charger inhibited, wake sources `wake`; `rise` = the sources
+    armed on the rising edge (20261226: a supply present at the entry wakes on its unplug, so the next plug-in can wake the radio again)"""
     b = s.board
     ok(standby(s), "%s: no deep standby" % what, bad)
     ok(s.ds.r.get(DSSSR, 0) == wake, "%s: DSSSR %04x, want %04x" % (what, s.ds.r.get(DSSSR, 0), wake), bad)
-    ok(s.ds.r.get(DSESR, 0) & 0x2418 == 0, "%s: DSESR %04x: wake edges must be falling" % (what, s.ds.r.get(DSESR, 0)), bad)
+    ok(s.ds.r.get(DSESR, 0) & 0x2418 == rise, "%s: DSESR %04x: rising edges want %04x (the rest falling)" % (what, s.ds.r.get(DSESR, 0), rise), bad)
     ok(not driven_pins(s), "%s: pins driven in deep standby: %s" % (what, sorted(driven_pins(s))[:8]), bad)
     ok(not b.wdt.running() and b.sub.mode == 1 and b.sub.backlight == 0, "%s: watchdog %s sub mode %d backlight %d" % (what, b.wdt.running(), b.sub.mode, b.sub.backlight), bad)
     charger_ok(s, bad)
@@ -840,7 +841,7 @@ def t_off_charge_ends():
     b2.bq.vbat_mv = 8400; b2.adc.an[7] = 885; b2.ana["bts"] = 920
     pwc(s2, "tick 1")
     ok(to_standby(s2, 10), "FULL while charging off: no deep standby (%s)" % pw(s2)[1][:300], bad)
-    off_end(s2, bad, WK_KEY | WK_USB, "full")
+    off_end(s2, bad, WK_KEY | WK_DC | WK_USB, "full", rise=WK_DC)      # 20261226 (owner's limitation: full + DC left in, unplug + replug did not wake)
     ok("FAST -> FULL" in s2.ram_log() and "charging while off ends (pack full)" in s2.ram_log(), "log: %s" % s2.ram_log()[-500:], bad)
     return dict(passed=not bad, bad=bad)
 
@@ -913,7 +914,7 @@ def t_wake_key():
     hold_key(press2, k)
     ok(to_standby(k, 8), "POWER held 2 s in charge-only: no deep standby", bad)
     ok(k.wdt_reset_at is None, "POWER held: restarted instead of off", bad)
-    off_end(k, bad, WK_KEY | WK_USB, "POWER held")
+    off_end(k, bad, WK_KEY | WK_DC | WK_USB, "POWER held", rise=WK_DC)
     return dict(passed=not bad, bad=bad, res=res)
 
 @test
