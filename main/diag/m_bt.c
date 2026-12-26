@@ -303,12 +303,14 @@ static void on_event(uint8_t cmd, const uint8_t *p, int n)
         break;
     case 0x16:                                              /* connected: bd6 type (0 headset, 2 data [QEMU]) */
         if ((k = unesc(bd, p, n, 6)) < 0) break;
-        if (n > k && p[k] != 0) { bt.data_conn = 1; memcpy(bt.data_bd, bd, 6); } else { bt.hs_conn = 1; memcpy(bt.hs_bd, bd, 6); }
+        if (n > k && p[k] != 0) { bt.data_conn = 1; memcpy(bt.data_bd, bd, 6);
+            if (!bt.datalink) { bt.datalink = 1; dprintf("bt: data link up (16; the radio's module sends no 1F)"); } }   /* 20261224: seen on the radio: 16 type 02, never 1F - every data frame was dropped */
+        else { bt.hs_conn = 1; memcpy(bt.hs_bd, bd, 6); }
         dprintf("bt: event connected %s (%s)", bds(bd), n > k && p[k] != 0 ? "data" : "headset");
         break;
     case 0x17:                                              /* disconnected: bd6 type reason */
         if ((k = unesc(bd, p, n, 6)) < 0) break;
-        if (bt.data_conn && !memcmp(bd, bt.data_bd, 6)) bt.data_conn = 0;
+        if (bt.data_conn && !memcmp(bd, bt.data_bd, 6)) { bt.data_conn = 0; if (bt.datalink) { if (bt.con) { bt.con = 0; conq_r = conq_w; } bt.datalink = 0; dprintf("bt: data link down (17)"); } }   /* 20261224: (no 20 from the radio's module) */
         if (bt.hs_conn && !memcmp(bd, bt.hs_bd, 6)) bt.hs_conn = 0;
         dprintf("bt: event disconnected %s reason %02x", bds(bd), n > k + 1 ? p[k + 1] : 0);
         break;
@@ -328,7 +330,8 @@ static void on_event(uint8_t cmd, const uint8_t *p, int n)
         if (!bt.hs_conn) { bt.hs_conn = 1; memcpy(bt.hs_bd, bd, 6); dprintf("bt: event %02x from %s: headset connected (16 not seen)", cmd, bds(bd)); }
         dprintf("bt: event %s %s %02x (%02x)", cmd == 0x21 ? "headset speaker gain" : cmd == 0x22 ? "headset mic gain" : "headset PTT latch", bds(bd), n > k ? p[k] : 0, cmd);
         break;
-    case 0x28: bt.discoverable = n ? p[0] : 0; break;
+    case 0x28: { char h28[40]; hexline(h28, sizeof h28, p, n > 12 ? 12 : n); dprintf("bt: 28 answer %s", h28); }   /* 20261224: meaning of the byte on the real module unknown */
+               bt.discoverable = n ? p[0] : 0; break;
     case 0x82:                                             /* serial data in DV-data mode [stock: 4 x 60 byte ring, CPU_DEMP low while full] */
         hexline(h, sizeof h, p, n > 30 ? 30 : n); dprintf("bt: dv data %s", h); break;
     case 0x00: case 0x07: case 0x08: case 0x0D: case 0x10: case 0x13: case 0x1A: case 0x1B: case 0x27: break;
