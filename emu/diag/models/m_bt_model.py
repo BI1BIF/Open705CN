@@ -21,6 +21,9 @@ beyond QEMU (all off by default) exercise the parts of the stock protocol QEMU d
   module_auto     (20261216v07) seconds after power-up: the module connects the last headset by itself (as the real one did on the
                   radio 2026-12-16; module_auto_gain: then 21 / 22 as well); a 07 for the headset it holds is refused (07 01)
   raw_0c          (20261216v07) the 0C answer as raw frames fed WITHOUT flow control (a byte meeting a full SCIF FIFO is lost, ORER)
+  radio_module    (20261224) the HRM1016 of a real radio as seen with `bt mon on`: a data device's link is reported by 16 (type 02)
+                  / 17 only - no 1F / 20 follow; the byte of the 28 answer is NOT the state asked for (28 00 -> 28 01, 28 01 -> 28 00;
+                  stock 1.40 stores it and never reads it back: the answer only completes the request)
 Commands QEMU does not answer (09 0A 0B 11 14 18 24 25 26 29 35 80 81 83 84 85) are recorded in
 `settings` / `log` and not answered here either.
 """
@@ -109,7 +112,8 @@ class BtFull(m_bt.Bt):
             return
         self._send(0x16 if up else 0x17, esc(d.bd) + bytes((2 if d.type == 1 else 0,)) + (b'' if up else b'\x00'), delay)
         if d.type == 1:
-            self._send(0x1F if up else 0x20, esc(d.bd), delay + 0.050)
+            if not getattr(self, 'radio_module', False):
+                self._send(0x1F if up else 0x20, esc(d.bd), delay + 0.050)
             self.datalink = up
         t = 1 if d.type else 0
         self.conn[t] = idx if up else -1
@@ -283,6 +287,8 @@ class BtFull(m_bt.Bt):
         elif cmd in (0x1A, 0x1B):
             S(cmd, (b"\x00\x00" if cmd == 0x1A else b"\x00") + (esc(p[:6]) if len(p) >= 6 else b""))
             if self.conn[0] >= 0 and len(p) >= 6 and self.paired[self.conn[0]].bd == bytes(p[:6]): self._sco(cmd == 0x1A)
+        elif cmd == 0x28 and getattr(self, 'radio_module', False):
+            S(0x28, bytes((0 if p and p[0] else 1,)))                 # (the real module: not the state asked for)
         elif cmd in (0x00, 0x0F, 0x12, 0x13, 0x27, 0x28):
             return m_bt.Bt._frame(self, f)
         else:
