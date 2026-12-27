@@ -66,7 +66,7 @@
  *    the carrier = the dial) are forwarded to the scope ring as in receive (rx_scope_tx); closed again before the un-key words, then the
  *    receiver's scope is opened as before. CW / TUNE and the wide spans (FPGA-fed scope link): closed while transmitting as before.
  * 20261225 (GitHub issue 12, IF-DSP 27E): CESSB (Controlled Envelope SSB) - every voice key-up sends 7E 0E mm dd after 7E 08 (mm bit 0 =
- *    on, dd = level 1..12 dB, default off / 6 dB: settings txcessb / txcessbl, console `tx cessb on|off|<1..12>`, MENU > Receiver > CESSB /
+ *    on, dd = level 1..12 dB, default ON (20261227) / 6 dB: settings txcessb / txcessbl, console `tx cessb on|off|<1..12>`, MENU > Receiver > CESSB /
  *    CESSB level, stored by the application as "cessb" / "cessblvl"). Voice USB / LSB only: in AM / FM, the data modes (USB-D / LSB-D),
  *    with the test tone or the CPU's transmit stream the word goes out with bit 0 clear. A change while keyed is sent at once (the IF-DSP
  *    applies on / off from the next key, the level at once, slewed). `tx status` reads E7F (gain now), E80 (lowest since the key), E81
@@ -290,9 +290,9 @@ static struct {
     uint8_t bt_key;                         /* 20261216v05: the key being made is the headset PTT's (key_up: word 00 bits 5 + 2, word 01 bit 10 clear) */
     volatile uint8_t bt_keyed;              /* 20261216v05: keyed by the headset PTT (the interrupt: un-keyed at once when the headset link goes) */
     uint8_t btg_sent;                       /* 20261216v07: the 7E 0A gain sent with this headset key (0xFF none): a change while keyed goes at once */
-    uint8_t cessb, cessb_lvl;               /* 20261225 (issue 12): CESSB on (txcessb, default off) and its level in dB (txcessbl 1..12, default 6): 7E 0E with every voice key-up */
+    uint8_t cessb, cessb_lvl;               /* 20261225 (issue 12): CESSB on (txcessb, default ON since 20261227) and its level in dB (txcessbl 1..12, default 6): 7E 0E with every voice key-up */
 } X = { .btg_sent = 0xFFu, .timeout_s = 180, .rx_hz = 7074000u, .rx_mode = O705_MODE_USB, .scope_rate = 0, .w_rx = W_RX, .w_tx2 = W_TX2, .w_tx3 = W_TX3, .micg = MICGAIN_DEF, .usbmod = 50,
-        .txbw = TXBW_DEF, .blank_ms = TXBLANK_DEF, .gate = 1, .gthr = GTHR_DEF, .blank_auto = 1, .cessb_lvl = CESSB_LVL_DEF };
+        .txbw = TXBW_DEF, .blank_ms = TXBLANK_DEF, .gate = 1, .gthr = GTHR_DEF, .blank_auto = 1, .cessb = 1, .cessb_lvl = CESSB_LVL_DEF };   /* (20261227: CESSB on by default, owner + radio measurements) */
 static void tx_con_poll(void);
 /* 20261216v05: the Bluetooth headset PTT. BTPTT = IC1131 HRM1016 pin 6 PIO[6] with R1138 100 k to ground (SM p87), to the CPU ball A9 =
  * P5_6 (SM p85); high = pressed (stock FUN_20010a0c reads PPR5 bit 6 only while a headset is connected). Sampled every millisecond in the
@@ -2136,7 +2136,7 @@ int tx_setting(const char *kv, int put_, char *out, int cap)
         return 1;
     }
     if ((!strncmp(kv, "txcessbl", 8) && (kv[8] == '=' || !kv[8])) || (!strncmp(kv, "txcessb", 7) && (kv[7] == '=' || !kv[7]))) {
-        /* 20261225 (issue 12): txcessb = CESSB on (1) / off (0, default); txcessbl = its level 1..12 dB (default 6). RAM; the application stores
+        /* 20261225 (issue 12): txcessb = CESSB on (1) / off (0; default 1 since 20261227); txcessbl = its level 1..12 dB (default 6). RAM; the application stores
          * "cessb" / "cessblvl" (MENU > Receiver > CESSB / CESSB level). 7E 0E with every voice key-up and at once while keyed (the IF-DSP takes
          * on / off from the next key, the level at once) */
         int lv = kv[7] == 'l';

@@ -1,5 +1,19 @@
 > **2026-12-17 restructure:** the sources moved into one directory per chip; paths in the history below are the old ones. Old -> new: `boot/` -> `main/bootloader/start/`, `svc/` -> `main/bootloader/core/`, `fw/` -> `main/firmware/`, `diag/` -> `main/diag/`, `inst/` -> `main/installer/`, `drv/` -> `main/drivers/`, `digi/` -> `main/digi/`, `probes/` -> `main/probes/`, `fonts/` -> `main/fonts/`, `subcpu/` -> `sub/`, `ifdsp/` -> `dsp/`, root scripts (`build*.sh`, `test_all.sh`, `run_tests.sh`, `run_qemu.sh`, `dk.sh`) -> `scripts/`; `fpga/`, `emu/`, `tools/` stay.
 
+# fw 20261227v02: CESSB on by default (6 dB), measured on the radio; console `tx play` (2026-12-27)
+
+- 20261227v01: console `tx play <file.WAV>` - a mono 16-bit WAV from \OPEN705\REC through the microphone chain for one USB / LSB key
+  (DCR_PLAY R into the IF-DSP microphone mix, word 58 byte 1 0x80, source 7E 02 00; no IF-DSP change). A measurement path: console
+  only, no MENU item, no application call. docs/API.md (the console table), test fw-rec/txplay.
+- Radio measurements with it (hts1a speech, 14.200 MHz USB, 5 / 50 / 100 %, 50 dB pad -> Siglent): CESSB 6 dB +2.5 dB mean power,
+  12 dB +4.8 dB, PEP unchanged; splatter beyond +3.5 kHz not raised at 5 / 50 %, +2.9 dB (6 dB) / +6.6 dB (12 dB) at 100 % (still
+  -46.7 / -43.0 dBc on the highest bin); the opposite side band unchanged. docs/TX_OWN.md 12.4.
+- Decision (owner: measure, then decide): CESSB ON by default at 6 dB (txcessb 1, MENU > Receiver > CESSB shows on; a stored
+  "cessb" value is kept). Off stays in MENU; data modes, AM / FM / CW never use it.
+- Not explained yet: the model predicted +5.25 / +8.15 dB; 1.54 dB of that is the model's default chain staying under the ceiling,
+  1.2..1.8 dB remain (suspect: the sampled detector).
+- Radio on 20261227v02. Tests: all fw suites (list in the commit).
+
 # fw 20261226v06: main merged in (ultimatic keyer #2, Bluetooth HRM1016 #15); CI-V Key Type knows ultimatic (2026-12-26/27)
 
 - **Owner 2026-12-26:** "zmergowalem dwie zmiany keyer or bluetooth w github, pobierz te zmiany i upewnij sie, ze Twoje lokalne

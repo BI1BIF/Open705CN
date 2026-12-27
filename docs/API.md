@@ -848,7 +848,7 @@ transmit stream (`7E 02 01 / 02`) the RT-core sends it switched off whatever the
 
 | key | access | values |
 |---|---|---|
-| `txcessb` | PUT / GET, RT-core (RAM) | `0` (default) off, `1` on. Sent to the IF-DSP as `7E 0E mm dd` (mm bit 0) with every voice key-up after `7E 08`, and at once while keyed (the IF-DSP takes on / off from the next key) |
+| `txcessb` | PUT / GET, RT-core (RAM) | `0` off, `1` on (default since 20261227v02). Sent to the IF-DSP as `7E 0E mm dd` (mm bit 0) with every voice key-up after `7E 08`, and at once while keyed (the IF-DSP takes on / off from the next key) |
 | `txcessbl` | PUT / GET, RT-core (RAM) | the level in dB, `1`..`12`, default `6`: how far the speech is driven over the ceiling (the 23S limiter's target raised by it). While keyed the IF-DSP takes it at once, slewed over 10 ms |
 | `cessb` | application key, stored (code `Ce`) | `0` / `1`: MENU > Receiver > CESSB (right after TX bandwidth); the application sends `txcessb` at start and on every change |
 | `cessblvl` | application key, stored (code `Cd`) | `1`..`12`: MENU > Receiver > CESSB level (dB); sends `txcessbl` |

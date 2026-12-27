@@ -11,7 +11,7 @@
  *   micbtfm); the row is named after the current one (rad_mic_label, the RT-core's txmicslot) and txmicgain sets it.
  * v19: the "630 m TX" item (25 % cap) is gone: TX at any frequency, outside the standard bands only a warning (radio.c).
  * v20: Receiver > TX bandwidth (ssbbw, stored; 2.1 / 2.4 kHz, default 2.4: sent to the RT-core as txbw = the IF-DSP 23U SSB low pass, 7E 06).
- * 20261225 (GitHub issue 12): Receiver > CESSB (cessb, stored; off by default, can be switched on) and CESSB level (cessblvl, stored; 1..12 dB,
+ * 20261225 (GitHub issue 12): Receiver > CESSB (cessb, stored; on by default since 20261227, can be switched off) and CESSB level (cessblvl, stored; 1..12 dB,
  *   default 6) right after TX bandwidth: sent to the RT-core as txcessb / txcessbl = the IF-DSP 27E Controlled Envelope SSB, 7E 0E (voice USB / LSB).
  * v21: the Equalizer group (11th tile): TX EQ on/off + low 200 Hz / mid 1 kHz / high 2 kHz, RX EQ on/off + low 200 Hz / mid 1 kHz / high
  * 2.5 kHz (-10..+10 dB, 1 dB steps; default off, 0 dB), Mic noise gate (default on). Stored as eqtx / eqtxl / eqtxm / eqtxh / eqrx /
@@ -100,7 +100,7 @@ static void build(void)
     add(G_RX, K_ENUM, I_FMTM, "FM tone mode", "fmtmode"); add(G_RX, K_ENUM, I_FMTONE, "FM tone", "fmtone");   /* 20261218: FM TONE / TSQL / DTCS (pmr.c); 20261219 (coordinator): in Receiver, no 17th MENU group */
     add(G_RX, K_ENUM, I_FMDCS, "DTCS code", "fmdcs"); add(G_RX, K_ENUM, I_FMDCSP, "DTCS polarity", "fmdcsp");             /* 20261218: the RT-core's txpmr (RAM) - stored here; off = PMR446 blocked (docs/PMR.md) */
     for (int k = 0; k < fmr_m_n() && k < I_FM_END - I_FM0; k++) add(G_FMR, fmr_m_kind(k), I_FM0 + k, fmr_m_name(k), 0);
-    add(G_RX, K_INT, I_TXPWR, "RF power", "txpower"); add(G_RX, K_INT, I_MICG, rad_mic_label, 0);   /* (20261219v15: named after the RT-core's current slot, stored there) */ add(G_RX, K_ENUM, I_TXBW, "TX bandwidth", "ssbbw");   /* (v15: Mic gain; v20: SSB TX 2.1 / 2.4 kHz) */ add(G_RX, K_BOOL, I_CESSB, "CESSB", "cessb"); add(G_RX, K_INT, I_CESSBL, "CESSB level", "cessblvl");   /* 20261225 (issue 12): CESSB on / off (default off) and its level 1..12 dB (IF-DSP 27E 7E 0E; voice USB / LSB only) */
+    add(G_RX, K_INT, I_TXPWR, "RF power", "txpower"); add(G_RX, K_INT, I_MICG, rad_mic_label, 0);   /* (20261219v15: named after the RT-core's current slot, stored there) */ add(G_RX, K_ENUM, I_TXBW, "TX bandwidth", "ssbbw");   /* (v15: Mic gain; v20: SSB TX 2.1 / 2.4 kHz) */ add(G_RX, K_BOOL, I_CESSB, "CESSB", "cessb"); add(G_RX, K_INT, I_CESSBL, "CESSB level", "cessblvl");   /* 20261225 (issue 12): CESSB on / off (default on since 20261227) and its level 1..12 dB (IF-DSP 27E 7E 0E; voice USB / LSB only) */
     add(G_RX, K_ENUM, I_TXTMO, "TX time-out", 0);
     add(G_RX, K_BOOL, I_TXAIR, "Airband TX", 0);                  /* 20261218v29 (owner): the RT-core's stored txair - 108..137 MHz transmit unlocked (default locked) */
     add(G_RX, K_ENUM, I_TXREG, "Band plan", 0);                   /* 20261222v93 (owner): the RT-core's stored region - which amateur bands the out-of-band TX warning uses (IARU R1 default, R2, R3, Japan - the default on a J radio) */

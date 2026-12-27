@@ -1000,7 +1000,7 @@ def t_gate_eq():
 
 @test
 def t_cessb():
-    """20261225 (GitHub issue 12, IF-DSP 27E): CESSB. Settings txcessb (0 | 1, default 0 = off) and txcessbl (1..12 dB, default 6), other values
+    """20261225 (GitHub issue 12, IF-DSP 27E): CESSB. Settings txcessb (0 | 1, default 1 = on since 20261227, owner: measured on the radio) and txcessbl (1..12 dB, default 6), other values
     refused; console `tx cessb [on|off|<1..12>]`; every voice key-up sends 7E 0E mm dd after 7E 08 and before the key word - USB / LSB with
     bit 0 = the setting, AM / FM / the test tone with bit 0 clear (voice SSB with the microphone only); a change while keyed goes out at once
     (the IF-DSP takes the level at once, on / off from the next key); `tx status` has the CESSB line with E81 (running, on, level), E7F (gain
@@ -1009,13 +1009,15 @@ def t_cessb():
     s, p = session(); bad = []; b = s.board
     C.connect(s)
     p.call(F.SET_FREQ, F.freq(HZ)); p.call(F.SET_MODE, F.mode(API_MODE["USB"], 2)); s.run_for(0.3)
-    for k, want in (("txcessb", b"txcessb=0"), ("txcessbl", b"txcessbl=6")):
+    for k, want in (("txcessb", b"txcessb=1"), ("txcessbl", b"txcessbl=6")):
         n = len(p.events)
         st, d, ans = p.call(F.SETTINGS_GET, F.setting(k))
         ok(st == F.OK and any(want in e[2] for e in p.events[n:] if e[0] == 0x8027), "%s default: %s %r" % (k, st, [e[2][:24] for e in p.events[n:] if e[0] == 0x8027]), bad)
+    ok("rad_cessb" in s.syms and struct.unpack("<i", s.m.mem(s.syms["rad_cessb"], 4))[0] == 1, "MENU > Receiver > CESSB shows ON by default (app rad_cessb)", bad)   # 20261227
     for kv in ("txcessb=2", "txcessb=", "txcessbl=0", "txcessbl=13", "txcessbl=a", "txcessbl=6x"):
         st, d, _ = p.call(F.SETTINGS_PUT, F.setting(kv)); ok(st != F.OK, "%s accepted (%s)" % (kv, st), bad)
-    t = C.cmd(s, "tx cessb"); ok("CESSB off, level 6 dB" in t and "7e0e0006" in t, "tx cessb: %r" % t[-200:], bad)
+    t = C.cmd(s, "tx cessb"); ok("CESSB ON, level 6 dB" in t and "7e0e0106" in t, "tx cessb (20261227: on by default): %r" % t[-200:], bad)
+    t = C.cmd(s, "tx cessb off"); ok("CESSB off, level 6 dB" in t and "7e0e0006" in t, "tx cessb off: %r" % t[-200:], bad)
     t = C.cmd(s, "tx cessb on"); ok("CESSB ON, level 6 dB" in t and "7e0e0106" in t and "next voice key" in t, "tx cessb on: %r" % t[-200:], bad)
     t = C.cmd(s, "tx cessb 9"); ok("level 9 dB" in t and "7e0e0109" in t, "tx cessb 9: %r" % t[-200:], bad)
     t = C.cmd(s, "tx cessb 13"); ok("usage" in t, "tx cessb 13: %r" % t[-120:], bad)
@@ -1070,7 +1072,7 @@ def t_cessb():
     ws, ik = key_seq("cw", "CW")
     ok(not any(w >> 16 == 0x7E0E for w in ws), "CW key-up sends 7E 0E: %s" % hx(ws[:10]), bad)
     unkey()
-    p.call(F.SETTINGS_PUT, F.setting("txcessb=0")); p.call(F.SETTINGS_PUT, F.setting("txcessbl=6"))
+    p.call(F.SETTINGS_PUT, F.setting("txcessb=1")); p.call(F.SETTINGS_PUT, F.setting("txcessbl=6"))
     ok(not s.m.violations, "violations %s" % s.m.violations[:3], bad)
     return bad
 
