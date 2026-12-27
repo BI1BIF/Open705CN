@@ -13,6 +13,8 @@
   source passes the old golden, v04 (power.c only, nothing of it runs while on) does not: the emulated main-loop timing moves with the
   code layout. Only meter.png changed (meter_tx / meter_night identical); the needle value check (540..560) passed throughout.
 - Host keyer tests 11/11 (main/diag/host/run_cw_tests.sh).
+- v0.13 = this firmware (source id 4cd86e777b4c, the one on the owner's radio) + bootloader 0.7 + sub 2.12, EU and JA; the 6 packages
+  reproduced by a second local `ci/build.sh release`.
 
 # fw 20261226v04: charging while off - a supply present at the power-off wakes the radio on its unplug (2026-12-26)
 
