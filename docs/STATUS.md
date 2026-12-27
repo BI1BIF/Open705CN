@@ -1,5 +1,19 @@
 > **2026-12-17 restructure:** the sources moved into one directory per chip; paths in the history below are the old ones. Old -> new: `boot/` -> `main/bootloader/start/`, `svc/` -> `main/bootloader/core/`, `fw/` -> `main/firmware/`, `diag/` -> `main/diag/`, `inst/` -> `main/installer/`, `drv/` -> `main/drivers/`, `digi/` -> `main/digi/`, `probes/` -> `main/probes/`, `fonts/` -> `main/fonts/`, `subcpu/` -> `sub/`, `ifdsp/` -> `dsp/`, root scripts (`build*.sh`, `test_all.sh`, `run_tests.sh`, `run_qemu.sh`, `dk.sh`) -> `scripts/`; `fpga/`, `emu/`, `tools/` stay.
 
+# fw 20261226v06: main merged in (ultimatic keyer #2, Bluetooth HRM1016 #15); CI-V Key Type knows ultimatic (2026-12-26/27)
+
+- **Owner 2026-12-26:** "zmergowalem dwie zmiany keyer or bluetooth w github, pobierz te zmiany i upewnij sie, ze Twoje lokalne
+  zmiany mozna z tym polaczyc". origin/main eb8ba5a (PR #2 ultimatic keyer, PR #15 Bluetooth real module + pairing) merged into
+  combo without conflicts (no file changed on both sides). v05 = the merge alone.
+- **v06, CI-V 1A 05 0255 Key Type with the keyer on ultimatic** (cwmode 4, new in PR #2): the read answered FA and 02 (Paddle) turned
+  ultimatic into iambic B. Now ultimatic reads 02 like the iambic modes and 02 keeps it; 00 / 01 then 02 still give iambic B.
+  Test fw-civ key_ultimatic (RED on v05: "read on ultimatic: ...fafd", "after 02: mode 3").
+- fw-input cw_practice: the out-of-range keyer mode of SET_CW is now 5 (4 = ultimatic).
+- fw-ui meter golden rewritten: the needle settles 1 px further (ghost 681 per mille, was 678) since v04's image - the release v0.12
+  source passes the old golden, v04 (power.c only, nothing of it runs while on) does not: the emulated main-loop timing moves with the
+  code layout. Only meter.png changed (meter_tx / meter_night identical); the needle value check (540..560) passed throughout.
+- Host keyer tests 11/11 (main/diag/host/run_cw_tests.sh).
+
 # fw 20261226v04: charging while off - a supply present at the power-off wakes the radio on its unplug (2026-12-26)
 
 - The v60 limitation: full with DC left in, then DC unplugged and plugged in again, did not wake the radio (a present supply was not

@@ -790,6 +790,22 @@ def t_stock_sets():
 
 
 @test
+def t_key_ultimatic():
+    """20261226v06: 1A 05 0255 Key Type with the keyer on ultimatic (cwmode=4, PR #2): read -> 02 (a paddle mode, as the
+    iambic ones); 02 written keeps ultimatic (only 00 / 01 change it); 00 then 02 -> iambic B (the paddle default)"""
+    s, p, a1 = session(); bad = []
+    mode = lambda: s.m.mem(s.syms["app_cwset"], 1)[0]                  # the live keyer mode (MENU's; SETTINGS_PUT from outside is read at boot only)
+    s.m.uc.mem_write(s.syms["app_cwset"], b"\x04"); s.run_for(0.3)    # MENU > CW keyer > Keyer mode = ultimatic
+    got = q(s, a1, civ(0x1A, 0x05, 0x02, 0x55)); ok(got == ans(0x1A, 0x05, 0x02, 0x55, 0x02), "read on ultimatic: %s" % got.hex(), bad)
+    ok(q(s, a1, civ(0x1A, 0x05, 0x02, 0x55, 0x02)) == FB, "02 on ultimatic", bad)
+    s.run_for(0.3); ok(mode() == 4, "after 02: mode %d, want 4 (ultimatic)" % mode(), bad)
+    ok(q(s, a1, civ(0x1A, 0x05, 0x02, 0x55, 0x00)) == FB and q(s, a1, civ(0x1A, 0x05, 0x02, 0x55, 0x02)) == FB, "00, 02", bad)
+    s.run_for(0.3); ok(mode() == 3, "00 then 02: mode %d, want 3 (iambic B)" % mode(), bad)
+    clean(s, bad)
+    return bad
+
+
+@test
 def t_transceive():
     """20261223v04: CI-V transceive (stock default ON, 1A 05 0131, key civtrv): a change by another client (the aux port: SET_FREQ 7.090,
     SET_MODE CW FIL1) -> FE FE 00 A4 00 <freq> FD and FE FE 00 A4 01 03 01 FD on the CI-V port; the session's own 05 -> only FB (no
