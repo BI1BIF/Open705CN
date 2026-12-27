@@ -63,7 +63,7 @@ static const int16_t sin_q[257] = {                 /* sin(2 pi i / 256) x 32767
 #include "txa_sin.inc"
 };
 static struct {
-    uint8_t open, fmt, on, done, div, capo;          /* capo: keyed, SSIF0 for the recorder only (no stream) */
+    uint8_t open, fmt, on, done, div, capo, mix;     /* capo: keyed, SSIF0 for the recorder only (no stream); mix: the microphone-mix injection (txa_mix_open) */
     uint32_t rate;
     uint32_t ph;                                    /* FM phase */
     int32_t s0, s1; uint32_t sub;                   /* interpolation: the two samples, the frame within */
@@ -81,7 +81,7 @@ int txa_open(const struct o705_stream_open *o)
     if (o->ring_id != O705_RING_TXA || (o->format != O705_TXA_FMT_AUDIO && o->format != O705_TXA_FMT_FMFREQ)) return O705_EINVAL;
     if (o->rate != 8000u && o->rate != 12000u && o->rate != 16000u && o->rate != 24000u && o->rate != 48000u) return O705_EINVAL;
     if (T.on) return O705_ESTATE;
-    T.open = 1; T.fmt = o->format; T.rate = o->rate; T.div = (uint8_t)(48000u / o->rate); T.opens++;
+    T.open = 1; T.mix = 0; T.fmt = o->format; T.rate = o->rate; T.div = (uint8_t)(48000u / o->rate); T.opens++;
     r->magic = O705_TXA_MAGIC; r->fmt = o->format; r->rate = o->rate; r->n = O705_TXA_SAMPLES;
     if (!keep) { r->head = r->tail = 0; r->eos = 0; r->played = 0; r->underruns = 0; }
     r->keyed = 0;
@@ -92,15 +92,42 @@ int txa_close(void)
 {
     if (T.on) return O705_ESTATE;                   /* (the stream of a keyed transmission ends with its un-key) */
     if (T.open) log_printf("txa: transmit stream closed (%u samples played, %u underruns)", ring()->played, ring()->underruns);
-    T.open = 0; ring()->keyed = 0;
+    T.open = 0; T.mix = 0; ring()->keyed = 0;
     return O705_OK;
 }
 int txa_is_open(void) { return T.open; }
 int txa_streaming(void) { return T.on; }
+/* 20261227 (owner: CESSB measured with a recording, console `tx play`, rtcore/rec.c): the MICROPHONE-MIX INJECTION. The ring's samples go
+ * out on DCR_PLAY R (L = 0); the IF-DSP's microphone mix adds DCR_PLAY R x word 58 byte 1 / 128 x the mic gain (tx.inc tx_recalc GP; tx.c
+ * sets byte 1 = 0x80 for this key) after the microphone term's gate / EQ / gain / blank / delay and before the band pass, the limiter, the
+ * SSB low pass and CESSB. The source word stays 7E 02 00 (TXMM 0): the recording takes the microphone's chain, CESSB included (the
+ * stream source 7E 02 01 bypasses the limiter and CESSB). One key only (closed at its un-key); never while an application's stream is open. */
+int txa_mix_open(int rate)
+{
+    struct o705_stream_open o = { O705_STREAM_TX_AUDIO, O705_RING_TXA, O705_TXA_FMT_AUDIO, 0, (uint32_t)rate };
+    int r;
+    if (T.open || T.on) return O705_EBUSY;
+    if ((r = txa_open(&o)) == O705_OK) { T.mix = 1; T.auto_close = 1; }
+    return r;
+}
+int txa_mix(void) { return T.open && T.mix; }
+int txa_mix_write(const int16_t *s, int n)          /* -> the samples taken (the ring's free room) */
+{
+    struct o705_txaring *r = ring();
+    uint32_t room = O705_TXA_SAMPLES - (r->head - r->tail), k;
+    if (!T.mix) return 0;
+    if ((uint32_t)n > room) n = (int)room;
+    for (k = 0; k < (uint32_t)n; k++) O705_TXA_DATA(r)[(r->head + k) % O705_TXA_SAMPLES] = s[k];
+    r->head = r->head + (uint32_t)n;
+    return n;
+}
+void txa_mix_eos(void) { if (T.mix) ring()->eos = 1; }
+void txa_mix_cancel(void) { if (T.mix && !T.on) { T.open = 0; T.mix = 0; T.auto_close = 0; } }   /* (the key-up was refused) */
 int txa_open_auto(int fmt, int rate)        /* apath.c: the stream opened for a transmission already keyed (closed at its un-key) */
 {
     struct o705_stream_open o = { O705_STREAM_TX_AUDIO, O705_RING_TXA, (uint8_t)fmt, 0, (uint32_t)rate };
     int r;
+    if (T.mix) return O705_EBUSY;                   /* (20261227: `tx play` owns the ring) */
     if (T.open && T.fmt == fmt && T.rate == (uint32_t)rate) return O705_OK;
     if ((r = txa_open(&o)) == O705_OK) T.auto_close = 1;
     return r;
@@ -133,7 +160,8 @@ static void fill(int h)
         int32_t v;
         next(&v);
         if (T.done) v = 0;
-        if (T.fmt == O705_TXA_FMT_AUDIO) { b[2u * k] = (uint32_t)(v << 16); b[2u * k + 1u] = 0; }
+        if (T.mix) { b[2u * k] = 0; b[2u * k + 1u] = (uint32_t)(v << 16); }   /* (20261227) R: the IF-DSP's microphone mix adds it */
+        else if (T.fmt == O705_TXA_FMT_AUDIO) { b[2u * k] = (uint32_t)(v << 16); b[2u * k + 1u] = 0; }
         else {
             /* phase step = f x 2^32 / 48000 = f x 89478.4853 */
             T.ph += (uint32_t)(v * 89478 + (v * 497) / 1024);
@@ -198,7 +226,7 @@ void txa_key(int on)
         if (!T.on) return;
         T.on = 0; r->keyed = 0;
         hw_stop();
-        if (T.auto_close) { T.auto_close = 0; T.open = 0; }          /* (apath: the next microphone key-up is the microphone again) */
+        if (T.auto_close) { T.auto_close = 0; T.open = 0; T.mix = 0; }          /* (apath: the next microphone key-up is the microphone again) */
         log_printf("txa: stream stopped: %u samples played, %u underruns, %u sets, %u restarts", r->played, r->underruns, T.sets, T.restarts);
     }
 }

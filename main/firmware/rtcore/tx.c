@@ -864,6 +864,7 @@ extern int rx_allowed(uint32_t w);
 extern uint32_t rx_refused_n;
 /* 20261218 (API 0.9 + 20261218, rtcore/txa.c): the transmit sample stream - while it is open a voice key-up takes the CPU's samples */
 int  txa_is_open(void); uint32_t txa_src_word(int fm); void txa_key(int on); int txa_done(void); void txa_pump(void); void txa_key_cap(void);
+int  txa_mix(void);                         /* 20261227: `tx play` - the stream into the microphone mix (DCR_PLAY R, word 58 byte 1; source 7E 02 00) */
 static uint8_t txa_src;                     /* 1 = this key-up's source is the stream (7E 02 01 / 02): back to 7E 02 00 at the un-key */
 /* 20261225 (issue 12): 7E 0E mm dd, CESSB (IF-DSP 27E src/cessb.inc): mm bit 0 on, dd the level. Voice USB / LSB with the microphone only -
  * never AM / FM, a data mode, the test tone or the CPU's transmit stream (the IF-DSP checks the same itself: dsp/CONTRACT.md 7.3) */
@@ -1286,13 +1287,13 @@ static int key_up_a(void)
         X.w_tx3 = X.w_tx2 | W00_MOD;
         if ((X.code == 0x0Bu || X.code == 0x0Cu) && txt_kind && put(txt_w61())) return key_fail(O705_TXR_DSP, "word 61 (CTCSS / DCS) was not taken by the IF-DSP link");
         if (X.voice && !X.data) X.micg = micg_t[X.bt_key ? 1 : 0][mic_grp_code(X.code)];   /* 20261219v15: the slot of this key's mode and audio source */
-        X.w58 = 0x58000000u | (X.data ? (uint32_t)X.usbmod << 16 : X.voice ? mic_byte(X.micg) : 0u);     /* v15: byte 0 from MENU > Mic gain; byte 2 (USB MOD) 0,
+        X.w58 = 0x58000000u | (X.data ? (uint32_t)X.usbmod << 16 : X.voice ? mic_byte(X.micg) | (txa_mix() ? 0x8000u : 0u) : 0u);   /* (20261227: byte 1 0x80 = `tx play`) */     /* v15: byte 0 from MENU > Mic gain; byte 2 (USB MOD) 0,
                                                                      * bit 1 mutes it; M4 data modes: byte 2 = txusbmod (level / 100), byte 0 = 0 */
         if (X.voice && tone_req) {                           /* v17: `tx key <s> tone`: the test tone is the source from the start */
             X.tone_arm = 1;
             if (put(tone_req == 2 ? W7E_TWO : W7E_TONE)) { X.tone_arm = 0; return key_fail(O705_TXR_DSP, "word 7E 02 03 (test tone source) was not taken by the IF-DSP link"); }
             X.tone_arm = 0; X.tone = 1;
-        } else if (X.voice && txa_is_open()) {                     /* 20261218 (API 0.9 + 20261218): the CPU's transmit stream is the source */
+        } else if (X.voice && txa_is_open() && !txa_mix()) {                     /* 20261218 (API 0.9 + 20261218): the CPU's transmit stream is the source */
             uint32_t sw = txa_src_word(X.code == 0x0B || X.code == 0x0C);
             if (sw == 0xFFFFFFFFu) return key_fail(O705_TXR_STATE, "the FM-frequency transmit stream needs FM");
             txa_src = 1;
@@ -1389,7 +1390,7 @@ static int key_fin_a(void)                  /* 20261218v29: (from key_up, or onc
     pause_us(4000);
     if (X.hw != HW_KEYED) return 0;                                /* (an interlock already acted) */
     if (put(X.w_tx3)) return key_fail(O705_TXR_DSP, "key word (state 3) not taken");
-    if (txa_src) txa_key(1);                                       /* 20261218: the stream from the CPU, from the modulation-on word */
+    if (txa_src || txa_mix()) txa_key(1);                                       /* 20261218: the stream from the CPU, from the modulation-on word */
     else txa_key_cap();                                            /* 20261225 (issue 7): the recorder takes DCX_REC while keyed (SSIF0, zeros on DCR_PLAY) */
     X.w00key = X.w_tx3; X.t_w00 = ms_now();
     if (htx) { while (ms_now() - t < 11u) pause_us(500); pa_frame(ptx, 0, 0); }
@@ -2091,7 +2092,7 @@ int tx_setting(const char *kv, int put_, char *out, int cap)
         if (*s || v > 100u) return -O705_ERANGE;
         mic_set_cur(v);
         if (X.hw == HW_KEYED && X.voice && !X.data && !X.unkeying) {   /* while transmitting in a voice mode: the new word 58 now (M4: never in a data mode) */
-            uint32_t w = 0x58000000u | mic_byte(X.micg);
+            uint32_t w = 0x58000000u | mic_byte(X.micg) | (txa_mix() ? 0x8000u : 0u);
             if (w != X.w58 && !put(w)) X.w58 = w;
         }
         return 1;
@@ -2395,7 +2396,7 @@ void tx_poll(void)
         ka_service();                       /* v25: the FD 31 keep-alive first, independent of the monitor and the scope */
         if (P.idw_req && !X.unkeying) { P.idw_req = 0; pa_fold(); if (X.hw != HW_KEYED) return; }   /* 20261221: the drain current guard */
         txa_pump();
-        if (txa_src && !X.unkeying && txa_done()) { unkey(0, 0); log_printf("tx: the transmit stream ended (eos): un-keyed"); return; }   /* 20261218: a burst ends by itself */
+        if ((txa_src || txa_mix()) && !X.unkeying && txa_done()) { unkey(0, 0); log_printf("tx: the transmit stream ended (eos): un-keyed"); return; }   /* 20261218: a burst ends by itself */
         if (X.btg_sent != 0xFFu && X.btg_sent != rx_bt_mic_db() && !X.unkeying && !put(W7E_BTG | rx_bt_mic_db())) X.btg_sent = (uint8_t)rx_bt_mic_db();   /* 20261216v07: MENU > Headset > Mic gain while keyed */
         mon_dump = 0;                       /* v25: keyed again: the last un-key's monitor lines are dropped (their words were reset) */
         if (X.scope_tx) drain_ka();         /* 20261216v01: frames waiting: read one at a time, keep-alive between (forwarded below) */
@@ -2494,6 +2495,15 @@ static int con_key(uint8_t mode, uint32_t secs, char *o, int cap)
     { const char *wn = txwarn(X.flags); return snprintf_(o, cap, "tx: ON %s %u Hz power %u %% for %u s (%s)%s%s", mode == TXMODE_TUNE ? "TUNE" : "mode", vfo_tx_hz(), K.pct,
                      secs, X.hw == HW_KEYED ? "keyed" : "?", wn[0] ? ", WARNING: " : "", wn); }   /* v19: warned, not refused */
 }
+/* 20261227 (rtcore/rec.c `tx play`): 0 = a play may key now, else the refusal text's length in o */
+int tx_play_ok(char *o, int cap)
+{
+    if (!X.enable) return snprintf_(o, cap, "tx: refused: TX enable is off (tx enable on)");
+    if (X.st == 2 || X.hw != HW_IDLE) return snprintf_(o, cap, "tx: refused: already transmitting (tx off first)");
+    if (K.mode != O705_MODE_USB && K.mode != O705_MODE_LSB) return snprintf_(o, cap, "tx: refused: tx play only in usb / lsb (tx mode usb|lsb)");
+    return 0;
+}
+int tx_play_key(uint32_t secs, char *o, int cap) { return con_key(K.mode, secs < 1u ? 1u : secs > 10u ? 10u : secs, o, cap); }   /* (the stream is open: key_up takes it) */
 static void con_off(const char *why)
 {
     struct o705_ptt q = { 0, 0, 0 }; int d = 0;
@@ -2615,6 +2625,7 @@ int tx_console(const char *arg, char *o, int cap)
         return snprintf_(o, cap, "tx: bias group %u: FIDV %u DIDV %u (RAM only, not written to the calibration block%s)", a[0], a[1], a[2],
                          X.hw == HW_KEYED && BT(X.band, 5) == (int)a[0] ? "; applied now" : "; from the next key-up");
     }
+    if (!strcmp(w, "play")) { int rec_txplay(const char *nm, char *o, int cap); return rec_txplay(p, o, cap); }   /* 20261227: rtcore/rec.c */
     if (!strcmp(w, "key")) {
         const char *r = p; int tone = 0, n;
         while (*r >= '0' && *r <= '9') r++;
@@ -2787,6 +2798,7 @@ int tx_console(const char *arg, char *o, int cap)
                          "tx tone on|off            the 1 kHz test tone while keyed\n"
                          "tx micgain <0..100> | bw 2100|2400 | blank auto|<ms> | gate on|off|<thr> | eq L M H|on|off\n"
                          "tx cessb on|off|<1..12>   CESSB (Controlled Envelope SSB, voice USB / LSB only; off by default) and its level in dB\n"
+                         "tx play <file.WAV>        a mono 16-bit WAV from \\OPEN705\\REC through the microphone chain (USB / LSB, the mic gain, limiter, CESSB; up to 10 s)\n"
                          "tx att <0..30>            debug: digital transmit attenuation in dB on top of everything (RAM, from the next key)\n"
                          "tx cal                    the calibration block's transmit bytes per group (EEPROM 0x3FD00, read only)\n"
                          "tx bias4m on|off          60..74.8 MHz: group 1's PA bias while group 2's was never aligned (RAM, on at power-on)\n"
@@ -2798,7 +2810,7 @@ int tx_console(const char *arg, char *o, int cap)
                          "tx send                   the SEND jack: TRAS / SENI levels, sendout / sendin / TX delay, the last key-up (also `send`)\n"
                          "tx class <Hz>             the transmit class of a frequency: 0 amateur band, 1 outside (warning), 2 not possible (airband locked / no TX filter / out of range)\n"
                          "tx off | status | help");
-    return snprintf_(o, cap, "tx: usage: tx enable on|off | power <0..100> | micgain <0..100> | bw 2100|2400 | blank auto|<ms> | gate on|off|<thr> | eq L M H|on|off | cessb on|off|<1..12> | tone on|off | tune <s> | mode usb|lsb|cw|am|fm | key <s> [tone|twotone] | scope on|off|nodraw | att <0..30> | bias4m on|off | drv4m <0..100> | cal | off | status | help   (max 10 s; TX enable and every interlock apply)");
+    return snprintf_(o, cap, "tx: usage: tx enable on|off | power <0..100> | micgain <0..100> | bw 2100|2400 | blank auto|<ms> | gate on|off|<thr> | eq L M H|on|off | cessb on|off|<1..12> | tone on|off | tune <s> | mode usb|lsb|cw|am|fm | key <s> [tone|twotone] | play <file.WAV> | scope on|off|nodraw | att <0..30> | bias4m on|off | drv4m <0..100> | cal | off | status | help   (max 10 s; TX enable and every interlock apply)");
 }
 int tx_describe(char *o, int cap)
 {
@@ -2854,5 +2866,7 @@ int tx_micgain_civ(int set, unsigned v) { (void)set; (void)v; return -1; }
 int tx_sub_txbit(void) { return 0; }
 int tx_describe(char *o, int cap) { return snprintf_(o, cap, "tx: not in this build (TX_BUILD=0)"); }
 int tx_console(const char *arg, char *o, int cap) { (void)arg; return snprintf_(o, cap, "tx: not in this build (TX_BUILD=0)"); }
+int tx_play_ok(char *o, int cap) { return snprintf_(o, cap, "tx: not in this build (TX_BUILD=0)"); }
+int tx_play_key(uint32_t secs, char *o, int cap) { (void)secs; return snprintf_(o, cap, "tx: not in this build (TX_BUILD=0)"); }
 uint8_t tx_bl_level = 60;
 #endif
