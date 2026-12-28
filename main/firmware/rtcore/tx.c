@@ -290,6 +290,7 @@ static struct {
     uint8_t bt_key;                         /* 20261216v05: the key being made is the headset PTT's (key_up: word 00 bits 5 + 2, word 01 bit 10 clear) */
     volatile uint8_t bt_keyed;              /* 20261216v05: keyed by the headset PTT (the interrupt: un-keyed at once when the headset link goes) */
     uint8_t btg_sent;                       /* 20261216v07: the 7E 0A gain sent with this headset key (0xFF none): a change while keyed goes at once */
+    uint8_t pocorr;                         /* 20261228 (issue 16): the Po meter bench correction (txpocorr, default OFF: the table was measured on one radio) */
     uint8_t cessb, cessb_lvl;               /* 20261225 (issue 12): CESSB on (txcessb, default ON since 20261227) and its level in dB (txcessbl 1..12, default 6): 7E 0E with every voice key-up */
 } X = { .btg_sent = 0xFFu, .timeout_s = 180, .rx_hz = 7074000u, .rx_mode = O705_MODE_USB, .scope_rate = 0, .w_rx = W_RX, .w_tx2 = W_TX2, .w_tx3 = W_TX3, .micg = MICGAIN_DEF, .usbmod = 50,
         .txbw = TXBW_DEF, .blank_ms = TXBLANK_DEF, .gate = 1, .gthr = GTHR_DEF, .blank_auto = 1, .cessb = 1, .cessb_lvl = CESSB_LVL_DEF };   /* (20261227: CESSB on by default, owner + radio measurements) */
@@ -593,7 +594,10 @@ static unsigned pa_pct(uint32_t hz, unsigned pct)   /* the power after the PA pr
  * The v94 table (from the 12-20 / 12-21 runs, whose `tx status` was read after the un-key: "last values") is replaced: today 28.5 MHz showed
  * 6.4 W for 9.10 W, 70.2 MHz 0.2 W for 0.87 W with it.
  * DISPLAY ONLY: the drive words, the APC target, the 4 m cap, the Id guard, the SWR and every other PA limit keep the raw FORL - a factor
- * cannot raise the output. */
+ * cannot raise the output.
+ * 20261228 (GitHub issue 16, KC3PZD: 2 m 100 % shown 15.6 W = raw 9.5 W x 1.646; an external meter read 3.24 W at 50 % where the screen said 7.2 W):
+ * the table is this radio's alone and wrong on any other, so it is OFF by default (setting txpocorr, MENU > Meters > Po bench correction,
+ * `tx pocorr on|off`): the meter shows the raw Po of the radio's own calibration table, as ICOM's firmware does. */
 struct pok { uint32_t hz; uint16_t rlo, klo, rhi, khi; };   /* raw mW / factor x 1000 at 10 % and at 100 % */
 static const struct { uint8_t row, n; struct pok p[6]; } pocorr[] = {
     {  0, 1, { { 475000u, 37, 23865, 343, 22303 } } },      /* 630 m: no LPF below 1.8 MHz - the carrier only (2f -8 dBc, docs/TX_OWN.md 5.2) */
@@ -647,7 +651,9 @@ static unsigned po_k(uint32_t hz, unsigned mw)   /* the Po correction x 1000 at 
 }
 static int pocorr_describe(char *o, int cap)   /* 20261222v94 `tx pocorr`: which band rows have Po factors (measured) and which do not (x1.000); v98: two anchors a point */
 {
-    int n = snprintf_(o, cap, "tx: Po meter correction (display only: drive, APC, 4 m cap, PA guards and SWR use the raw power); factor = Siglent / raw Po (2026-12-22, 13.0 V, 50 dB pad, TUNE 3 s), x<at 10 %%>/<at 100 %%> a point, linear in raw power and in frequency\n");
+    int n = snprintf_(o, cap, "tx: Po meter correction %s\n", X.pocorr ? "ON (`tx pocorr off`; setting txpocorr, MENU > Meters > Po bench correction)"
+                      : "OFF (default: the meter shows the raw Po of this radio's calibration table; the table below was measured on one radio - `tx pocorr on`)");
+    if (n < cap) n += snprintf_(o + n, cap - n, "tx: Po meter correction (display only: drive, APC, 4 m cap, PA guards and SWR use the raw power); factor = Siglent / raw Po (2026-12-22, 13.0 V, 50 dB pad, TUNE 3 s), x<at 10 %%>/<at 100 %%> a point, linear in raw power and in frequency\n");
     uint32_t have = 0; int run0 = -1;
     for (unsigned r = 0; r < POCORR_N && n < cap; r++) {
         int row = pocorr[r].row, k = pocorr[r].n; uint32_t lo = tx_band[row].lo, hi = row_top(row) == 0xFFFFFFFFu ? 470000000u : row_top(row);   /* (the last row: printed to the top of the tuning range) */
@@ -727,7 +733,7 @@ static unsigned po_mw(unsigned forl, int g)
     for (int k = 1; k < 7; k++) xs[k] = (uint16_t)c16(C, 0x18 + 14 * g + 2 * k);
     return itp(forl, xs, mw, 7, 1, 0);
 }
-static unsigned po_disp_mw(unsigned forl, int g, uint32_t hz) { unsigned mw = po_mw(forl, g); return (unsigned)((uint64_t)mw * po_k(hz, mw) / 1000u); }   /* 20261221: the meter's Po (po_k above; v98: the factor depends on the raw power too) */
+static unsigned po_disp_mw(unsigned forl, int g, uint32_t hz) { unsigned mw = po_mw(forl, g); if (!X.pocorr) return mw; return (unsigned)((uint64_t)mw * po_k(hz, mw) / 1000u); }   /* 20261221: the meter's Po (po_k above; v98: the factor depends on the raw power too) */
 static unsigned rho10(unsigned f, unsigned r, int g)
 {
     unsigned c0 = c16(C, 0xA5 + 8 * g), c1 = c16(C, 0xA7 + 8 * g), c2 = c16(C, 0xA9 + 8 * g), c3 = c16(C, 0xAB + 8 * g), thr, k256, v;
@@ -2154,6 +2160,15 @@ int tx_setting(const char *kv, int put_, char *out, int cap)
         if (X.hw == HW_KEYED && X.voice && !X.unkeying) (void)put(k7e0e());
         return 1;
     }
+    if (!strncmp(kv, "txpocorr", 8) && (kv[8] == '=' || !kv[8])) {
+        /* 20261228 (GitHub issue 16): txpocorr = the Po meter bench correction on (1) / off (0, default). RAM; the application stores "pocorr"
+         * (MENU > Meters > Po bench correction). Display only (po_disp_mw) */
+        const char *s = kv + 9;
+        if (!put_) { snprintf_(out, cap, "txpocorr=%u", X.pocorr); return 1; }
+        if (kv[8] != '=' || (s[0] != '0' && s[0] != '1') || s[1]) return -O705_ERANGE;
+        X.pocorr = (uint8_t)(s[0] - '0');
+        return 1;
+    }
     return 0;
 }
 
@@ -2536,7 +2551,11 @@ static int con_status(char *o, int cap)
                   X.st == 2 ? "ON" : X.st == 1 ? "ARMED" : "off", X.hw, X.enable ? "ON" : "off", X.rx_hz, X.rx_mode,
                   K.mode == TXMODE_TUNE ? "tune" : K.mode == O705_MODE_USB ? "usb" : K.mode == O705_MODE_LSB ? "lsb" : K.mode == O705_MODE_CW ? "cw" : K.mode == O705_MODE_AM ? "am" : "fm",
                   K.pct, K.last[0] ? K.last : "-", X.reason, rname(X.reason), X.why[0] ? " - " : "", X.why);
-    if (n < cap) n += snprintf_(o + n, cap - n, "tx: Po %u.%u W (raw %u.%u W x %u.%03u, 20261222v98 Siglent table), SWR %u.%02u, ALC %u, Id %u mA, Vd %u mV, THML %u (FORL %u REFL %u IDL %u)%s\n",
+    if (n < cap && !X.pocorr)   /* 20261228 (issue 16): the bench correction off (default) - the raw Po */
+        n += snprintf_(o + n, cap - n, "tx: Po %u.%u W (raw: this radio's calibration table, bench correction off - `tx pocorr on`), SWR %u.%02u, ALC %u, Id %u mA, Vd %u mV, THML %u (FORL %u REFL %u IDL %u)%s\n",
+                       po_mw(X.forl, tgrp(X.band)) / 1000u, po_mw(X.forl, tgrp(X.band)) / 100u % 10u, swr100(rho) / 100u, swr100(rho) % 100u, X.alc, X.idl * 1000u / 780u,
+                       X.vdl * 1000u / 53u, X.thml, X.forl, X.refl, X.idl, X.st == 2 ? "" : " (last values)");
+    else if (n < cap) n += snprintf_(o + n, cap - n, "tx: Po %u.%u W (raw %u.%u W x %u.%03u, 20261222v98 Siglent table), SWR %u.%02u, ALC %u, Id %u mA, Vd %u mV, THML %u (FORL %u REFL %u IDL %u)%s\n",
                                 po_disp_mw(X.forl, tgrp(X.band), X.hz) / 1000u, po_disp_mw(X.forl, tgrp(X.band), X.hz) / 100u % 10u, po_mw(X.forl, tgrp(X.band)) / 1000u, po_mw(X.forl, tgrp(X.band)) / 100u % 10u,
                                 po_k(X.hz, po_mw(X.forl, tgrp(X.band))) / 1000u, po_k(X.hz, po_mw(X.forl, tgrp(X.band))) % 1000u, swr100(rho) / 100u, swr100(rho) % 100u, X.alc, X.idl * 1000u / 780u,
                                 X.vdl * 1000u / 53u, X.thml, X.forl, X.refl, X.idl, X.st == 2 ? "" : " (last values)");
@@ -2573,7 +2592,12 @@ int tx_console(const char *arg, char *o, int cap)
     w[i] = 0; p = arg + i; while (*p == ' ') p++;
     { const char *q = p; while (*q >= '0' && *q <= '9' && v < 100000u) v = v * 10u + (uint32_t)(*q++ - '0'); if (*q && *q != ' ') v = 0xFFFFFFFFu; if (q == p) v = 0xFFFFFFFFu; }
     if (!strcmp(w, "send")) return send_describe(o, cap);         /* 20261218v29: the SEND jack */
-    if (!strcmp(w, "pocorr")) return pocorr_describe(o, cap);     /* 20261222v94: the Po meter correction table and its coverage (read only) */
+    if (!strcmp(w, "pocorr")) {                                    /* 20261222v94: the Po meter correction table and its coverage; 20261228 (issue 16): on|off (txpocorr, default off) */
+        char t[16];
+        if (*p && strcmp(p, "on") && strcmp(p, "off")) return snprintf_(o, cap, "tx: usage: tx pocorr [on|off] (the Po meter bench correction, display only; now %s)", X.pocorr ? "on" : "off");
+        if (*p && tx_setting(!strcmp(p, "on") ? "txpocorr=1" : "txpocorr=0", 1, t, sizeof t) <= 0) return snprintf_(o, cap, "tx: Po meter correction not set");
+        return pocorr_describe(o, cap);
+    }
     if (!strcmp(w, "class")) {                                    /* 20261218v29: o705_tx_freq_class (api/o705api.h) of a frequency in Hz */
         uint32_t hz = 0; const char *q = p; int c;
         while (*q >= '0' && *q <= '9' && hz < 429496729u) hz = hz * 10u + (uint32_t)(*q++ - '0');
@@ -2810,6 +2834,7 @@ int tx_console(const char *arg, char *o, int cap)
                          "tx cal                    the calibration block's transmit bytes per group (EEPROM 0x3FD00, read only)\n"
                          "tx bias4m on|off          60..74.8 MHz: group 1's PA bias while group 2's was never aligned (RAM, on at power-on)\n"
                          "tx tbl4m on|off           60..74.8 MHz: group 1's Po points / power curve / drive bytes while group 2's were never aligned (RAM, on)\n"
+                         "tx pocorr [on|off]        the Po meter bench correction (one radio's Siglent table, display only; off by default: the raw Po)\n"
                          "tx drv4m <0..100>         60..74.8 MHz: DRIV counts added (RAM, 0 at power-on)\n"
                          "tx bias [<g> <fidv> <didv>|<g> off]  PA / driver bias of group g by hand (RAM)\n"
                          "tx idle <1..10 s>         TUNE with no drive: the idling current Id (SM p.23)\n"

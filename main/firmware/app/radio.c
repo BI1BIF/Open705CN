@@ -563,6 +563,10 @@ void rad_tx_ssbbw(int hz) { rad_tx_bw = hz == 2100 ? 2100 : 2400; setting_put("t
 /* 20261225 (issue 12): MENU > Receiver > CESSB / CESSB level (IF-DSP 27E 7E 0E: Controlled Envelope SSB, voice USB / LSB only), stored as "cessb" /
  * "cessblvl"; the RT-core's RAM settings txcessb / txcessbl. On by default since 20261227 (radio measurements: +2.5 dB mean power at 6 dB, no added splatter), can be switched off; level 1..12 dB, default 6 */
 int rad_cessb = 1, rad_cessb_lvl = 6;   /* (20261227: on by default) */
+/* 20261228 (GitHub issue 16): MENU > Meters > Po bench correction, stored as "pocorr"; the RT-core's RAM setting txpocorr. Off by default: the
+ * correction table was measured on one radio (the owner's) and over-reads on others (KC3PZD: 2 m 7.2 W shown, 3.24 W measured) */
+int rad_pocorr;
+void rad_tx_pocorr(int on) { rad_pocorr = on != 0; setting_put("txpocorr=%d", rad_pocorr); }
 void rad_tx_cessb(int on, int lvl)
 {
     rad_cessb = on != 0; rad_cessb_lvl = lvl < 1 ? 1 : lvl > 12 ? 12 : lvl;

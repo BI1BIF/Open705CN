@@ -63,7 +63,7 @@ enum { I_BL, I_THEME, I_HOME, I_UISET, I_KEYS, I_AA,
        I_BTHS, I_HSSCAN, I_HSCONN, I_HSDISC, I_HSAUTO, I_HSAF, I_HSLVL, I_HSMIC, I_HSPTT, I_HSTOT, I_HSIDLE, I_HSSTAT,
        I_TMSRC, I_TMGPS, I_TMNTP, I_TMNTPSYNC, I_TMDCF, I_TMECZ, I_TMSTAT, I_TMSGPS, I_TMSNTP, I_TMSDCF, I_TMSECZ,
        I_SPCALL, I_SPGRID, I_SPPSK, I_SPWSPR, I_SPLOC, I_SPSTAT,        /* 20261218: MENU > Spots */
-       I_SPLIT, I_QSPLIT, I_SPLITOFS, I_RIT, I_DTX, I_RITHZ, I_SENDOUT, I_SENDIN, I_TXDHF, I_TXD50, I_TXD144, I_TXD430, I_TXAIR, I_TXREG, I_TXPMR, I_FMTM, I_FMTONE, I_FMDCS, I_FMDCSP, I_DATV, I_MOTION, I_GPSSCR, I_APO, I_BLT, I_MPEAK, I_CIVADDR, I_CIVTRV, I_CIVECHO, I_CIVDGPUSH, I_BTECHO, I_CIVXVRF, I_APRS0, I_APRS_END = I_APRS0 + 32, I_OTA, I_OTACHK, I_OTAREL, I_OTAVAR, I_OTAGET, I_OTASTAT, I_FMR, I_FM0, I_FM_END = I_FM0 + 24, I_RECG, I_REC, I_RECSTAT, I_RECTX, I_RECSPLIT, I_RECLIST, I_RECSTOP, I_RECF0, I_RECF_END = I_RECF0 + 12, I_MICUD, I_MICA, I_MICB, I_CESSB, I_CESSBL, I_BTPAIR, I_NITEMS };   /* (20261225: HM-243 keys; issue 12: CESSB, CESSB level) */   /* (20261225: FM / repeater / memories, fmrep.c) */   /* (20261224: the online update) */   /* (20261218: MENU > APRS, aprs.c)   /* (20261218v29: the SEND jack, TX delay) */   /* (20261218: MENU > Time; split, RIT / dTX) */   /* (20261216v05: the headset) */   /* (M4: WLAN, Bluetooth; v04: WLAN mode, scan, access point) */
+       I_SPLIT, I_QSPLIT, I_SPLITOFS, I_RIT, I_DTX, I_RITHZ, I_SENDOUT, I_SENDIN, I_TXDHF, I_TXD50, I_TXD144, I_TXD430, I_TXAIR, I_TXREG, I_TXPMR, I_FMTM, I_FMTONE, I_FMDCS, I_FMDCSP, I_DATV, I_MOTION, I_GPSSCR, I_APO, I_BLT, I_MPEAK, I_POCORR, I_CIVADDR, I_CIVTRV, I_CIVECHO, I_CIVDGPUSH, I_BTECHO, I_CIVXVRF, I_APRS0, I_APRS_END = I_APRS0 + 32, I_OTA, I_OTACHK, I_OTAREL, I_OTAVAR, I_OTAGET, I_OTASTAT, I_FMR, I_FM0, I_FM_END = I_FM0 + 24, I_RECG, I_REC, I_RECSTAT, I_RECTX, I_RECSPLIT, I_RECLIST, I_RECSTOP, I_RECF0, I_RECF_END = I_RECF0 + 12, I_MICUD, I_MICA, I_MICB, I_CESSB, I_CESSBL, I_BTPAIR, I_NITEMS };   /* (20261225: HM-243 keys; issue 12: CESSB, CESSB level) */   /* (20261225: FM / repeater / memories, fmrep.c) */   /* (20261224: the online update) */   /* (20261218: MENU > APRS, aprs.c)   /* (20261218v29: the SEND jack, TX delay) */   /* (20261218: MENU > Time; split, RIT / dTX) */   /* (20261216v05: the headset) */   /* (M4: WLAN, Bluetooth; v04: WLAN mode, scan, access point) */
 enum { I_CHG = I_NITEMS + 1 };                                 /* 20261216: MENU > System "Charger" (read only; an id past I_NITEMS, it[] has room) */
 #define NET_ID(id) (((id) >= I_CIVADDR && (id) <= I_CIVXVRF) || ((id) >= I_WLON && (id) <= I_HSSTAT) || ((id) >= I_TMSRC && (id) <= I_SPSTAT) || ((id) >= I_SENDOUT && (id) <= I_TXREG))   /* (20261218v29: + the SEND jack keys, txair) */   /* (20261218: + MENU > Time and MENU > Spots, the RT-core's keys too) */   /* (v21: the Equalizer group; v24: I_FIL = FIL1..3 for the MULTI pop-up, in no group) */
 #define EQ_K(id) ((id) >= I_EQRXON)                                 /* v21: 0 TX, 1 RX */
@@ -120,6 +120,7 @@ static void build(void)
     add(G_METERS, K_ENUM, I_MSEL, "Meter shown", 0); add(G_METERS, K_ENUM, I_MSTYLE, "Style", "meterstyle"); add(G_METERS, K_ENUM, I_MDYN, "Movement", "meterdyn");
     add(G_METERS, K_BOOL, I_PEP, "Po peak (PEP)", "pep"); add(G_METERS, K_BOOL, I_DBM, "S-meter dBm", "smeterdbm");
     add(G_METERS, K_BOOL, I_MPEAK, "Peak needle (METER)", "meterpeak");   /* 20261222v96: the METER screen's ghost needle (also: hold on the meter) */
+    add(G_METERS, K_BOOL, I_POCORR, "Po bench correction", "pocorr");   /* 20261228 (issue 16): the Po meter correction table of one radio (txpocorr), off by default */
     add(G_BANDS, K_ACT, I_BANDSEL, "Band select", 0); add(G_BANDS, K_ACT, I_FINP, "Frequency entry", 0);
     for (int b = 0; b < RAD_NBAND; b++) add(G_BANDS, K_RO, I_STACK + b, band_label[b], 0);
     /* 20261218v30 (owner 2026-12-18): a profile = the radio IF + the transverter RF it stands for (LO derived), typed on the keyboard */
@@ -709,6 +710,7 @@ static int get(int id)
     case I_PEP: return rad_pep;
     case I_DBM: return rad_dbm;
     case I_MPEAK: return am_peak_on;
+    case I_POCORR: return rad_pocorr;                               /* 20261228 (issue 16) */
     case I_XPROF: return ui_xv_cur;
     case I_XRF: return (int)ui_xv[ui_xv_cur].rf_khz;
     case I_XIF: return (int)ui_xv[ui_xv_cur].if_khz;
@@ -849,6 +851,7 @@ static void put(int id, int v)
     case I_PEP: rad_pep = v; break;
     case I_DBM: rad_dbm = v; break;
     case I_MPEAK: am_peak_on = v != 0; rad_view_meter_reset(); break;
+    case I_POCORR: rad_tx_pocorr(v != 0); break;                    /* 20261228 (issue 16) */
     case I_XPROF: ui_xv_cur = v; break;
     case I_XRF: ui_xv[ui_xv_cur].rf_khz = (uint32_t)v; xvtr_sync(); break;   /* (20261218v30: an active TRV band follows its profile) */
     case I_XIF: ui_xv[ui_xv_cur].if_khz = (uint32_t)v; xvtr_sync(); break;
@@ -1670,7 +1673,7 @@ int set_xvtr_parse(int n, const char *v)    /* 20261218v30: "v2,name,if,rf,loerr
 static const char *const managed[] = { "bl", "theme", "home", "aa", "bootmute", "af", "mute", "aflimit", "agc", "step", "mstep", "dialdiv",
                                        "scope3d", "scopeauto", "wfmap", "range", "wfspeed", "speed3d", "scopeacc", "smooth", "meterstyle", "meterdyn", "pep",
                                        "smeterdbm", "widespan", "rows3d", "depth3d", "amp3d", "xvtr1", "xvtr2", "xvtr3", "xvtr4", "cwprac", "cwmode", "cwwpm", "cwweight", "cwratio", "cwrev", "cwpitch", "cwlevel", "txpower", "cwbkin", "ssbbw", "cessb", "cessblvl",
-                                       "eqtx", "eqtxl", "eqtxm", "eqtxh", "eqrx", "eqrxl", "eqrxm", "eqrxh", "micgate", "splitofs", "pmrtx", "fmtmode", "fmtone", "fmdcs", "fmdcsp", "apo", "bltimer", "meterpeak", "micud", "mica", "micb" };   /* (20261222v96: meterpeak) */   /* (20261218: PMR446 TX, FM tones; 20261222v94: auto power off, backlight timer) */   /* (v21: the Equalizer group; 20261218: splitofs) */
+                                       "eqtx", "eqtxl", "eqtxm", "eqtxh", "eqrx", "eqrxl", "eqrxm", "eqrxh", "micgate", "splitofs", "pmrtx", "fmtmode", "fmtone", "fmdcs", "fmdcsp", "apo", "bltimer", "meterpeak", "pocorr", "micud", "mica", "micb" };   /* (20261222v96: meterpeak) */   /* (20261218: PMR446 TX, FM tones; 20261222v94: auto power off, backlight timer) */   /* (v21: the Equalizer group; 20261218: splitofs) */
 static const char *const eq_keys[8] = { "eqtx", "eqtxl", "eqtxm", "eqtxh", "eqrx", "eqrxl", "eqrxm", "eqrxh" };   /* v21: k = 4 x rx + 0 on / 1..3 band */
 static int eq_key(const char *k) { for (int i = 0; i < 8; i++) if (streq(k, eq_keys[i])) return i; return -1; }
 #define NMAN (int)(sizeof managed / sizeof managed[0])
@@ -1699,7 +1702,7 @@ static int line_of(int m, char *o, int cap)                         /* "key=valu
               : streq(k, "smeterdbm") ? rad_dbm : streq(k, "widespan") ? rad_widespan : streq(k, "rows3d") ? rad_3d_rows : streq(k, "depth3d") ? rad_3d_depth : streq(k, "amp3d") ? rad_3d_amp : streq(k, "cwprac") ? app_cwset.practice : streq(k, "cwmode") ? app_cwset.mode : streq(k, "cwwpm") ? app_cwset.wpm
               : streq(k, "cwweight") ? app_cwset.weight : streq(k, "cwratio") ? app_cwset.ratio : streq(k, "cwrev") ? app_cwset.reverse
               : streq(k, "cwpitch") ? app_cwset.pitch : streq(k, "cwlevel") ? app_cwset.level : streq(k, "txpower") ? rad_tx_pct : streq(k, "cwbkin") ? rad_bkin : streq(k, "ssbbw") ? rad_tx_bw : streq(k, "cessb") ? rad_cessb : streq(k, "cessblvl") ? rad_cessb_lvl
-              : streq(k, "splitofs") ? rad_qsplit_khz : streq(k, "pmrtx") ? rad_txpmr : streq(k, "apo") ? idle_apo_min : streq(k, "bltimer") ? idle_bl_s : streq(k, "meterpeak") ? am_peak_on : streq(k, "micud") ? rad_micud : streq(k, "mica") ? rad_mica : streq(k, "micb") ? rad_micb :*rad_cfg_int(k);
+              : streq(k, "splitofs") ? rad_qsplit_khz : streq(k, "pmrtx") ? rad_txpmr : streq(k, "apo") ? idle_apo_min : streq(k, "bltimer") ? idle_bl_s : streq(k, "meterpeak") ? am_peak_on : streq(k, "pocorr") ? rad_pocorr : streq(k, "micud") ? rad_micud : streq(k, "mica") ? rad_mica : streq(k, "micb") ? rad_micb :*rad_cfg_int(k);
         return snprintf_(o, cap, "%s=%d", k, v);
     }
 }
@@ -1797,6 +1800,7 @@ void set_load_key(const char *kv)           /* "key=value" (EV_SETTING); "key=" 
     else if (streq(k, "meterdyn") && (x = pick(v, k_dyn, 3)) >= 0) rad_meter_dyn = x;
     else if (streq(k, "pep") && num(v, 0, 1, &x)) rad_pep = x;
     else if (streq(k, "meterpeak") && num(v, 0, 1, &x)) am_peak_on = x;   /* 20261222v96: the METER screen's ghost needle (default 0) */
+    else if (streq(k, "pocorr") && num(v, 0, 1, &x)) rad_tx_pocorr(x);   /* 20261228 (issue 16): the Po bench correction (default 0) */
     else if (streq(k, "smeterdbm") && num(v, 0, 1, &x)) rad_dbm = x;
     else if (streq(k, "widespan") && num(v, 0, 1, &x)) rad_widespan = x;
     else if (streq(k, "rows3d") && num(v, 8, 192, &x)) rad_3d_rows = x;

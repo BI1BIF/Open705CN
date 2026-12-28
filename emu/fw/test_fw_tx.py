@@ -3082,7 +3082,7 @@ def t_po_corr():
     k_lo < k_hi), and Po = raw x factor"""
     s, p, C = con_session(); bad = []
     import re
-    C.cmd(s, "tx enable on")
+    C.cmd(s, "tx pocorr on"); C.cmd(s, "tx enable on")   # 20261228: off by default (t_po_corr_off)
     # hz -> (lowest, highest) factor x 1000 of the anchors of the points around it (rtcore/tx.c pocorr)
     for hz, (klo, khi) in ((14200000, (1194, 1771)), (28500000, (1417, 1854)), (52000000, (900, 1338)), (144200000, (1427, 1646)), (7100000, (1331, 1766)), (432200000, (978, 1125))):
         ks = []
@@ -3137,6 +3137,7 @@ def t_po_table():
     the detector: 0.7 .. 5.5, 630 m (no LPF, the coupler far off at 475 kHz) up to 25 (a bad table entry cannot hide a power error)"""
     import re
     s, p, C = con_session(); bad = []; res = {}
+    C.cmd(s, "tx pocorr on")   # 20261228: off by default (t_po_corr_off)
     t = C.cmd(s, "tx pocorr"); res["pocorr"] = t
     ok("Po meter correction" in t and "display only" in t, "header %r" % t[:300], bad)
     for row, pts in ((0, ("0.475 MHz x23.865/22.303",)), (10, ("14.200 MHz x1.194/1.771",)),
@@ -3166,6 +3167,48 @@ def t_po_table():
     con_off_wait(s, C)
     ok(not s.m.violations, "violations %s" % s.m.violations[:3], bad)
     print("po_table", {k: v for k, v in res.items() if k != "pocorr"})
+    return bad
+
+
+@test
+def t_po_corr_off():
+    """20261228 (GitHub issue 16, KC3PZD: Po 15.6 W at 2 m 100 % = raw 9.5 W x 1.646): the Po correction table was measured on ONE radio (the
+    owner's, Siglent 2026-12-22) and is wrong on every other radio, so it is OFF by default: setting txpocorr (0 | 1, default 0; the
+    application stores "pocorr", MENU > Meters > Po bench correction, app rad_pocorr 0); the meter and `tx status` show the raw Po of this
+    radio's calibration table (Po = raw, no factor); `tx pocorr` says OFF; `tx pocorr on` (or txpocorr=1) brings the table back (x factor,
+    20261222v98 Siglent table), `tx pocorr off` removes it; other values refused"""
+    import re
+    s, p, C = con_session(); bad = []
+    n = len(p.events)
+    st, d, ans = p.call(F.SETTINGS_GET, F.setting("txpocorr"))
+    ok(st == F.OK and any(b"txpocorr=0" in e[2] for e in p.events[n:] if e[0] == 0x8027), "txpocorr default: %s %r" % (st, [e[2][:24] for e in p.events[n:] if e[0] == 0x8027]), bad)
+    ok("rad_pocorr" in s.syms and struct.unpack("<i", s.m.mem(s.syms["rad_pocorr"], 4))[0] == 0, "MENU > Meters > Po bench correction shows off by default (app rad_pocorr)", bad)
+    for kv in ("txpocorr=2", "txpocorr=", "txpocorr=a", "txpocorr=1x"):
+        st, d, _ = p.call(F.SETTINGS_PUT, F.setting(kv)); ok(st != F.OK, "%s accepted (%s)" % (kv, st), bad)
+    t = C.cmd(s, "tx pocorr"); ok("Po meter correction OFF" in t, "tx pocorr (default off): %r" % t[:300], bad)
+    C.cmd(s, "tx enable on")
+    hz = 144200000
+    con_tune(s, p, C, hz, secs=3, pct=100, settle=0.8)
+    t = C.cmd(s, "tx status")
+    m = re.search(r"tx: Po (\d+)\.(\d) W \(raw: this radio's calibration table, bench correction off - `tx pocorr on`\)", t)
+    ok(m and int(m.group(1)) * 10 + int(m.group(2)) > 0, "off: status %r" % t[:400], bad)
+    ok("Siglent table" not in t, "off: the factor still shown: %r" % t[:400], bad)
+    con_off_wait(s, C)
+    t = C.cmd(s, "tx pocorr on"); ok("Po meter correction ON" in t, "tx pocorr on: %r" % t[:300], bad)
+    con_tune(s, p, C, hz, secs=3, pct=100, settle=0.8)
+    t = C.cmd(s, "tx status")
+    m = re.search(r"tx: Po (\d+)\.(\d) W \(raw (\d+)\.(\d) W x (\d+)\.(\d{3}), 20261222v98 Siglent table\)", t)
+    ok(m and 1427 <= int(m.group(5)) * 1000 + int(m.group(6)) <= 1646, "on: status %r" % t[:400], bad)
+    con_off_wait(s, C)
+    n = len(p.events)
+    p.call(F.SETTINGS_GET, F.setting("txpocorr"))
+    ok(any(b"txpocorr=1" in e[2] for e in p.events[n:] if e[0] == 0x8027), "txpocorr after tx pocorr on: %r" % [e[2][:24] for e in p.events[n:] if e[0] == 0x8027], bad)
+    t = C.cmd(s, "tx pocorr off"); ok("Po meter correction OFF" in t, "tx pocorr off: %r" % t[:300], bad)
+    st, d, _ = p.call(F.SETTINGS_PUT, F.setting("txpocorr=1")); ok(st == F.OK, "txpocorr=1: %s" % st, bad)
+    t = C.cmd(s, "tx pocorr"); ok("Po meter correction ON" in t, "after txpocorr=1: %r" % t[:300], bad)
+    t = C.cmd(s, "tx pocorr maybe"); ok("usage" in t, "tx pocorr maybe: %r" % t[:200], bad)
+    t = C.cmd(s, "tx help"); ok("tx pocorr [on|off]" in t, "tx help: %r" % t[-400:], bad)
+    ok(not s.m.violations, "violations %s" % s.m.violations[:3], bad)
     return bad
 
 

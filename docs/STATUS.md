@@ -1,5 +1,21 @@
 > **2026-12-17 restructure:** the sources moved into one directory per chip; paths in the history below are the old ones. Old -> new: `boot/` -> `main/bootloader/start/`, `svc/` -> `main/bootloader/core/`, `fw/` -> `main/firmware/`, `diag/` -> `main/diag/`, `inst/` -> `main/installer/`, `drv/` -> `main/drivers/`, `digi/` -> `main/digi/`, `probes/` -> `main/probes/`, `fonts/` -> `main/fonts/`, `subcpu/` -> `sub/`, `ifdsp/` -> `dsp/`, root scripts (`build*.sh`, `test_all.sh`, `run_tests.sh`, `run_qemu.sh`, `dk.sh`) -> `scripts/`; `fpga/`, `emu/`, `tools/` stay.
 
+# fw 20261228v02: the Po meter bench correction is off by default (GitHub issue 16, 2026-12-28)
+
+- Issue 16, KC3PZD on v0.15 (transmits now): 2 m TUNE at 100 % showed Po 15.6 W, above the IC-705's 10 W. `tx status` gave it as
+  "raw x 1.4..1.6, 20261222v98 Siglent table": the pocorr[] factors (rtcore/tx.c) were measured on the owner's radio only and were
+  applied to every radio. An external meter on that radio read 1.42 W at 25 % (screen 3.3 W) and 3.24 W at 50 % (screen 7.2 W).
+- The correction was display only already (po_disp_mw: the meter event and `tx status`; drive, APC, bias, PA guards and SWR use the
+  raw Po), so the output power never depended on it.
+- Now it is OFF by default: RT-core setting txpocorr (0 | 1, default 0), the application's "pocorr" (MENU > Meters > Po bench
+  correction, stored in block S), console `tx pocorr [on|off]`. Off: the meter shows the raw Po of the radio's own calibration table,
+  as ICOM's firmware does; `tx status` says "raw: this radio's calibration table, bench correction off". The owner's radio switches
+  it on in MENU.
+- Open: on KC3PZD's radio even the raw Po reads ~1.4x above the external meter, and 3.24 W at 50 % looks low; a comparison with stock
+  1.41 on the same meter is asked for.
+- Tests: fw-tx po_corr_off (new; RED on 20261228v01: txpocorr unknown, no rad_pocorr, `tx status` with the factor) -> GREEN on v02;
+  po_corr / po_table switch the correction on first.
+
 # fw 20261228v01: the calibration block is checked per group, a key without PA bias is reported (GitHub issue 16, 2026-12-28)
 
 - Issue 16 (two radios, one a USA version): PTT keys, 0 W on every band, TUNE included; the owner's radio is fine. Cause found in
