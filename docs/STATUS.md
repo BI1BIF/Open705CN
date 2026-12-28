@@ -13,6 +13,8 @@
 - Not explained yet: the model predicted +5.25 / +8.15 dB; 1.54 dB of that is the model's default chain staying under the ceiling,
   1.2..1.8 dB remain (suspect: the sampled detector).
 - Radio on 20261227v02. Tests: all fw suites (list in the commit).
+- v0.14 = this firmware (source id c6d336320766, the one on the owner's radio) + bootloader 0.7 + sub 2.12, EU and JA; the 6 packages
+  reproduced by a second local `ci/build.sh release`.
 
 # fw 20261226v06: main merged in (ultimatic keyer #2, Bluetooth HRM1016 #15); CI-V Key Type knows ultimatic (2026-12-26/27)
 
