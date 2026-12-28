@@ -12,6 +12,8 @@
   O705_TXF_NOBIAS 0x10 (docs/API.md), the application's message "TX: no PA bias in the calibration - no RF output" when no
   other message is shown (rad_tx_flags keeps only the frequency warnings).
 - Tests: fw-tx/cal_group, fw-tx/cal_nobias (RED on 20261227v02, GREEN now); all 16 fw suites pass.
+- v0.15 = this firmware (source id 20cb0e4a6fd4, the one on the owner's radio) + bootloader 0.7 + sub 2.12, EU and JA; the 6 packages
+  reproduced by a second local `ci/build.sh release`.
 
 # fw 20261227v02: CESSB on by default (6 dB), measured on the radio; console `tx play` (2026-12-27)
 
