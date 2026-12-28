@@ -1404,6 +1404,11 @@ static int key_fin_a(void)                  /* 20261218v29: (from key_up, or onc
         log_printf("tx: PA protection: power %u %% -> %u %% at %u Hz (%s)", pmr_pct(X.hz, X.pct), pa_pct(X.hz, pmr_pct(X.hz, X.pct)), X.hz,
                    P.fold && P.fold < cap4m_pct(X.hz) ? "drain current fold" : "4 m cap 60..69.99 MHz: Id stays near the 50 MHz value");
     }
+    if (!P.idle && !X.dac[DP][CH_FIDV] && !X.dac[DP][CH_DIDV]) {   /* 20261228 (issue 16): no PA gate bias = no RF; keyed anyway, said */
+        X.flags |= O705_TXF_NOBIAS;
+        log_printf("tx: NO RF %u Hz: no PA bias (FIDV / DIDV 0 / 0, cal group %d: ICOM's ROM default) - no RF output; see `tx cal`",
+                   X.hz, BT(band_of(X.hz), 5));
+    }
     if (row24(X.hz) && (bias4m_on() || drv4m_fix || bias_ovr[2].on || tbl4m_on()))   /* 20261220v68 / v80 / v82 */
         log_printf("tx: 4 m: bias %s (FIDV %u DIDV %u), Po / power curve / drive bytes of group %d%s, drive +%u (DRIV %u)",
                    bias_ovr[2].on ? "of `tx bias 2` (RAM)" : bias4m_on() ? "of group 1 (group 2's = ICOM's ROM default, never aligned)" : "of group 2",
@@ -2753,6 +2758,8 @@ int tx_console(const char *arg, char *o, int cap)
         const uint8_t *r = cal_rom(), *c = cal_get();
         int n = snprintf_(o, cap, "tx: calibration block %s (EEPROM 0x3FD00, read only); per group: Po points +0x1A.., power curve +0x5E.., drive bytes, ICCV\n",
                           cal_from_eeprom() ? "this radio's" : "NOT readable / not plausible - ICOM's ROM default in use");
+        for (int g = 0; g < 5 && n < cap; g++)                     /* 20261228 (issue 16): a group whose power table alone was replaced */
+            if (cal_group_default(g)) n += snprintf_(o + n, cap - n, "tx: group %d (%s): power table not plausible - ICOM's ROM default for it; bias / drive this radio's\n", g, gn[g]);
         for (int g = 0; g < 5 && n < cap; g++) {
             int same = 1;
             for (int k = 0; k < 12; k++) if (c[0x1A + 14 * g + k] != r[0x1A + 14 * g + k]) same = 0;

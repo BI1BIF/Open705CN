@@ -28,6 +28,7 @@ void rfp_decode(char *o, int size);     /* the selection, one line (log) */
 #define CAL_SIZE 0x194u
 const uint8_t *cal_get(void);
 int cal_from_eeprom(void);              /* 1 = this radio's block is used */
+int cal_group_default(int g);           /* 20261228 (issue 16): 1 = cal group g's power table was not plausible: ICOM's ROM default for it */
 int cal_drive_default(int g);           /* 20261220v68: 1 = cal group g's drive bytes = ICOM's ROM default (never aligned) */
 int cal_bias_default(int g);            /* 20261220v68: 1 = cal group g's PA bias FIDV / DIDV = ICOM's ROM default (never aligned) */
 int cal_po_default(int g);              /* 20261220v80: 1 = cal group g's Po points (+0x1A + 14 g) = ICOM's ROM default */

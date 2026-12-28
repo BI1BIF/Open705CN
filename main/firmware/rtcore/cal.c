@@ -43,16 +43,22 @@ static const uint8_t *C = cal_default;
 static uint8_t cal_read, cal_eeprom;
 
 static unsigned c16(const uint8_t *c, unsigned o) { return c[o] | (unsigned)c[o + 1] << 8; }
-static int plausible(const uint8_t *c)             /* main/diag/m_tx.c cal_plausible() */
+static int plausible_g(const uint8_t *c, int g)    /* main/diag/m_tx.c cal_plausible(), one group: its power table */
 {
-    for (int g = 0; g < 5; g++) {
-        unsigned prev = 0, c0 = c16(c, 0xA5 + 8 * g);
-        for (int k = 1; k < 7; k++) { unsigned v = c16(c, 0x18 + 14 * g + 2 * k); if (v <= prev || v > 1023u) return 0; prev = v; }
-        for (int k = 3; k < 7; k++) if (c[0x5E + 8 * g + k] < c[0x5E + 8 * g + k - 1]) return 0;
-        if (!c[0x5E + 8 * g + 6] || !c0 || c0 > 1023u || c16(c, 0xAB + 8 * g) * c0 <= c16(c, 0xA9 + 8 * g) * c16(c, 0xA7 + 8 * g)) return 0;
-    }
+    unsigned prev = 0, c0 = c16(c, 0xA5 + 8 * g);
+    for (int k = 1; k < 7; k++) { unsigned v = c16(c, 0x18 + 14 * g + 2 * k); if (v <= prev || v > 1023u) return 0; prev = v; }
+    for (int k = 3; k < 7; k++) if (c[0x5E + 8 * g + k] < c[0x5E + 8 * g + k - 1]) return 0;
+    if (!c[0x5E + 8 * g + 6] || !c0 || c0 > 1023u || c16(c, 0xAB + 8 * g) * c0 <= c16(c, 0xA9 + 8 * g) * c16(c, 0xA7 + 8 * g)) return 0;
     return 1;
 }
+/* 20261228 (GitHub issue 16: PTT but no RF on two radios): until 20261227 ONE group failing the check above threw the whole block
+ * away, and ICOM's ROM default has FIDV / DIDV 0 / 0 (no PA gate bias) in every group: keyed, 0 W on every band. Now only the
+ * failing group's POWER TABLE (Po points +0x18 + 14 g, power curve +0x5E + 8 g, the APC words +0xA5 + 8 g) is ICOM's default; its
+ * bias, drive bytes and ICCV, the other groups and the receive values stay this radio's (ICOM's own firmware uses the block
+ * without any check). An erased bias pair (FF / FF) is ICOM's default too. A block with NO plausible group (blank, unreadable
+ * layout) is still rejected as a whole. cal_gdef bit g = group g's power table replaced. */
+static uint8_t cal_gdef;
+static void cpy_def(unsigned off, unsigned n) { for (unsigned k = 0; k < n; k++) cal[off + k] = cal_default[off + k]; }
 /* 20261216v04: the touch panel's calibration as ICOM reads it (main firmware FUN_2008d034): 16 bytes at logical 0x3FF30, used
  * only when 0x3FF40 holds "SX4075 V0.10-000" and every value is in its range (main/probes/panel/touch.c touch_cal_parse), else the
  * stock defaults. Read once, in the same bus session as the block above (before any settings commit: eepcfg calls cal_get()). */
@@ -91,11 +97,25 @@ static void load(void)
     i2c_close(0);
     cal_read = 1;
     if (r == I2C_OK) for (int g = 0; g < 5; g++) { cal[0x18 + 14 * g] = 0; cal[0x19 + 14 * g] = 0; }     /* stock FUN_200068f8: first Po point = 0 */
-    cal_eeprom = r == I2C_OK && plausible(cal);
+    cal_gdef = 0;
+    if (r == I2C_OK) for (int g = 0; g < 5; g++) if (!plausible_g(cal, g)) cal_gdef |= (uint8_t)(1u << g);
+    cal_eeprom = r == I2C_OK && cal_gdef != 0x1Fu;
+    if (cal_eeprom) for (int g = 0; g < 5; g++) {
+        if (cal_gdef & (1u << g)) {                                         /* this group's power table only */
+            cpy_def(0x18u + 14u * (unsigned)g, 14u); cpy_def(0x5Eu + 8u * (unsigned)g, 8u); cpy_def(0xA5u + 8u * (unsigned)g, 8u);
+            cal[0x18 + 14 * g] = 0; cal[0x19 + 14 * g] = 0;
+            log_printf("cal: group %d: power table not plausible - ICOM's ROM default for it (bias FIDV / DIDV %u / %u, drive: this radio's)",
+                       g, cal[0x124 + g], cal[0x129 + g]);
+        }
+        if (cal[0x124 + g] == 0xFFu && cal[0x129 + g] == 0xFFu) { cpy_def(0x124u + (unsigned)g, 1u); cpy_def(0x129u + (unsigned)g, 1u);
+            log_printf("cal: group %d: PA bias erased (FF / FF) - ICOM's ROM default 0 / 0", g); }
+    }
+    if (!cal_eeprom) cal_gdef = 0;
     C = cal_eeprom ? cal : cal_default;
     log_printf("cal: calibration block (EEPROM 0x3FD00, read only): %s", r != I2C_OK ? "not readable - stock defaults" :
-               cal_eeprom ? "this radio's, plausible - used" : "blank / not plausible - stock defaults");
+               !cal_eeprom ? "blank / not plausible - stock defaults" : cal_gdef ? "this radio's - used (see the groups above)" : "this radio's, plausible - used");
 }
+int cal_group_default(int g) { if (!cal_read) load(); return g >= 0 && g <= 4 && (cal_gdef >> g & 1u); }
 const uint8_t *cal_get(void) { if (!cal_read) load(); return C; }
 int cal_from_eeprom(void) { if (!cal_read) load(); return cal_eeprom; }
 const uint16_t *cal_touch(void) { if (!cal_read) load(); return touch_tab; }

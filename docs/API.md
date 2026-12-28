@@ -270,7 +270,7 @@ reload for transmit). `TX_BUILD=0`: the M1 behaviour (every TX request `EDENIED`
 | PTT(on, heartbeat_ms 1..1000) | on: key-up (all checks again, 7E 00 polled, analog report, PLL lock >= 25 MHz, sub-CPU hold FD 30); the lease = heartbeat_ms, renewed by PTT on / TX_HEARTBEAT. off: un-key to ARMED. Refused: `EDENIED` + reason |
 | TX_HEARTBEAT | renews the lease (`ESTATE` when not ON) |
 | TX_ABORT | never refused: un-key, OFF, reason `ABORT` |
-| EV_TX_STATE | `o705_tx_state` state 0 off / 1 armed / 2 on, reason, ban (= TX not enabled), flags (v19: O705_TXF_OUTBAND 01 outside the standard bands, O705_TXF_NOLPF 02 below 1.8 MHz; warnings, never a refusal: TX at any tunable frequency, owner 2026-12-14), on every change |
+| EV_TX_STATE | `o705_tx_state` state 0 off / 1 armed / 2 on, reason, ban (= TX not enabled), flags (v19: O705_TXF_OUTBAND 01 outside the standard bands, O705_TXF_NOLPF 02 below 1.8 MHz, O705_TXF_PMR 04, O705_TXF_PAPROT 08, O705_TXF_NOBIAS 10 (20261228: keyed with PA bias 0 / 0 = no RF output); warnings, never a refusal: TX at any tunable frequency, owner 2026-12-14), on every change |
 | EV_METER while ON | po_x10w, swr_x100, alc, id_ma, vd_mv, thml (raw) at 10 Hz from FORL / REFL / IDL and the FD 31 answers; s_raw 0 |
 | reasons | + `DSP` 12 (no transmit caps, TXERR, IF-DSP silent, a key word not taken), `STATE` 13 (not armed / receiver not running), `ABORT` 14 |
 | receive commands while the transmitter holds the IF-DSP | `ESTATE` (RX_STOP: un-key first, then stop) |

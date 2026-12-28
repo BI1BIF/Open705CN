@@ -174,9 +174,11 @@ Not verified: ICOM's J firmware never ran in our emulator with a package A; the 
   out-of-band warning (`docs/TX_OWN.md` 7.4). On a Japanese radio that table is wrong in both directions (for
   example 4 m and 60 m count as "in band" and 52-54 MHz as outside **[I]**); a J release needs a JA table chosen
   by a setting or by the matrix. Exact JA edges were not researched here.
-- Calibration: `main/firmware/rtcore/cal.c` reads ICOM's block at EEPROM 0x3FD00 read-only, checks plausibility and
-  falls back to defaults taken from the E firmware. On a J radio the block should be the radio's own; if its layout
-  differed, the plausibility check is the only guard **[I]**.
+- Calibration: `main/firmware/rtcore/cal.c` reads ICOM's block at EEPROM 0x3FD00 read-only and checks each group's power table
+  for plausibility. Since 20261228 (GitHub issue 16) a group that fails gets ICOM's default power table only; its PA bias, drive bytes
+  and the other groups stay the radio's own. Before, one failing group replaced the whole block, whose PA bias is 0 / 0: no RF at
+  all. Only a block with no plausible group (blank) is replaced as a whole. On a J radio the block should be the radio's own; if
+  its layout differed, the plausibility check is the only guard **[I]**.
 - Sub-CPU: the installer **replaces the sub-CPU application** with ours (`main/installer/main.c do_sub()`), without
   comparing the boot block with a reference (`boot_ref` = 0) and **without a backup**. On an E radio that is safe
   because ICOM's E firmware puts its image back. On a J radio the original J application would be lost for good

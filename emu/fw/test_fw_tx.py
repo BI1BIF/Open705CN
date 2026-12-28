@@ -2845,6 +2845,63 @@ def t_4m_drive():
     return bad
 
 
+def bias_at(s, p, bad, hz, lo, hi):
+    """FIDV / DIDV (D/A DPSTB channels 1 / 2) and the new RT-core log lines of one key at hz"""
+    b = s.board
+    p.call(F.SET_FREQ, F.freq(hz)); s.run_for(0.3)
+    l0 = len(s.ram_log()); a0 = len(tb.app_log(s))
+    keyed(s, p, bad, hz=hz, lo=lo, hi=hi); s.run_for(0.3)
+    dp = b.rfbus.dac["DPSTB"]; r = (dp.get(1), dp.get(2), s.ram_log()[l0:], "\n".join(tb.app_log(s)[a0:]))
+    ptt(p, 0); p.call(F.TX_ABORT); s.run_for(0.6)
+    return r
+
+
+@test
+def t_cal_group():
+    """20261228 (GitHub issue 16: PTT, no RF on two radios, not on the owner's): ONE calibration group whose power table fails the
+    plausibility check no longer throws away the whole block. Before, every group fell back to ICOM's ROM default, whose PA bias is
+    FIDV / DIDV 0 / 0 (no gate bias): keyed, 0 W on every band. Now only that group's power table (Po points, power curve, the APC words)
+    is ICOM's default; the bias, the drive bytes and every other group stay this radio's. Here group 4 (430 MHz) has a Po table that
+    is not rising: 14.1 MHz keys with group 0's bias, 435 MHz with group 4's own; `tx cal` and the log name group 4's power table"""
+    import test_fw_console as C
+    c = bytearray(eur_cal()); o = 0x18 + 14 * 4 + 2 * 3; c[o] = 0; c[o + 1] = 0      # group 4: Po point 3 = 0 (below point 2)
+    s, p = session(cal=bytes(c)); bad = []
+    t_end = s.m.t() + 60.0
+    s.m.run(until=lambda: "rx: on " in s.ram_log() or s.m.t() > t_end, chunk=20000, max_seconds=1200); s.run_for(1.0)
+    C.connect(s)
+    t = C.cmd(s, "tx cal")
+    ok("this radio's" in t, "tx cal: this radio's block not used: %r" % t[:300], bad)
+    ok("group 4" in t and "power table not plausible" in t, "tx cal does not name group 4's power table: %r" % t[:400], bad)
+    ok("cal: calibration block" in s.ram_log() and "group 4: power table not plausible" in s.ram_log(), "log: %r" % [x for x in s.ram_log().splitlines() if "cal:" in x], bad)
+    f, d, _, _ = bias_at(s, p, bad, HZ, 14000000, 14350000)
+    ok((f, d) == CAL_BIAS[0], "14.1 MHz: FIDV / DIDV %s / %s (want group 0's %s)" % (f, d, CAL_BIAS[0]), bad)
+    f, d, _, _ = bias_at(s, p, bad, 435000000, 430000000, 440000000)
+    ok((f, d) == CAL_BIAS[4], "435 MHz: FIDV / DIDV %s / %s (want group 4's own %s)" % (f, d, CAL_BIAS[4]), bad)
+    ok(all(not e.writes for e in s.board.eeproms if e.addr not in (0x51, 0x53)), "EEPROM outside block S's chips written", bad)
+    ok(not s.m.violations, "violations %s" % s.m.violations[:3], bad)
+    return bad
+
+
+@test
+def t_cal_nobias():
+    """20261228 (issue 16): a key whose PA bias is FIDV / DIDV 0 / 0 (ICOM's ROM default: the idling-current alignment never ran, or no
+    usable block) gives no RF. It still keys (no new refusal) but says so: the RT-core logs "no PA bias", EV_TX_STATE carries
+    O705_TXF_NOBIAS and the application tells the operator. A blank block (all 0xFF) is still rejected as a whole (ICOM's defaults)"""
+    import test_fw_console as C
+    s, p = session(cal=bytes([0xFF]) * 0x194); bad = []
+    t_end = s.m.t() + 60.0
+    s.m.run(until=lambda: "rx: on " in s.ram_log() or s.m.t() > t_end, chunk=20000, max_seconds=1200); s.run_for(1.0)
+    C.connect(s)
+    t = C.cmd(s, "tx cal")
+    ok("NOT readable / not plausible" in t, "tx cal: a blank block taken: %r" % t[:300], bad)
+    f, d, rl, al = bias_at(s, p, bad, HZ, 14000000, 14350000)
+    ok((f, d) == (0, 0), "blank block: FIDV / DIDV %s / %s (want ICOM's default 0 / 0)" % (f, d), bad)
+    ok("no PA bias" in rl, "RT-core log of the key: %r" % rl[-600:], bad)
+    ok("no PA bias" in al, "application log of the key: %r" % al[-600:], bad)
+    ok(not s.m.violations, "violations %s" % s.m.violations[:3], bad)
+    return bad
+
+
 def g1_aligned_cal(g2_aligned=False):
     """20261220v80: eur_cal (every group's bias aligned) + group 1 (50 MHz) with Po points, power curve and drive bytes that differ from
     ICOM's ROM default and are the same at all three of its frequency points (drive triple, POCV correction): what group 1 gives is

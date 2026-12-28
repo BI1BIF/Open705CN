@@ -306,6 +306,8 @@ struct o705_tx_state   { uint8_t state; uint8_t reason; uint8_t ban; uint8_t fla
                                      * frequency, docs/PMR.md - licence-free PMR446 is for type-approved handhelds only), the power capped at 5 % */
 #define O705_TXF_PAPROT  0x08u      /* 20261221: the power is below the operator's setting to protect the PA (4 m cap 60..68 MHz, or the drain current
                                      * guard: Id > 2.6 A for 200 ms reduced the power) - set while ON only */
+#define O705_TXF_NOBIAS  0x10u      /* 20261228 (GitHub issue 16): keyed with PA bias FIDV / DIDV 0 / 0 (ICOM's ROM default: the radio's
+                                     * calibration gives none for this group) - no RF output; set while ON only, never a refusal */
 /* 0.9: split / RIT / dTX / XFC (rtcore/vfo.c, docs/API.md 19). The RIT and dTX share ONE shift (as stock), -9999..+9999 Hz. */
 struct o705_vfo_op     { uint8_t op; uint8_t v; uint8_t rsv[2]; int32_t val; } __attribute__((packed));
 enum o705_vfo_opcode {

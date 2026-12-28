@@ -1,5 +1,18 @@
 > **2026-12-17 restructure:** the sources moved into one directory per chip; paths in the history below are the old ones. Old -> new: `boot/` -> `main/bootloader/start/`, `svc/` -> `main/bootloader/core/`, `fw/` -> `main/firmware/`, `diag/` -> `main/diag/`, `inst/` -> `main/installer/`, `drv/` -> `main/drivers/`, `digi/` -> `main/digi/`, `probes/` -> `main/probes/`, `fonts/` -> `main/fonts/`, `subcpu/` -> `sub/`, `ifdsp/` -> `dsp/`, root scripts (`build*.sh`, `test_all.sh`, `run_tests.sh`, `run_qemu.sh`, `dk.sh`) -> `scripts/`; `fpga/`, `emu/`, `tools/` stay.
 
+# fw 20261228v01: the calibration block is checked per group, a key without PA bias is reported (GitHub issue 16, 2026-12-28)
+
+- Issue 16 (two radios, one a USA version): PTT keys, 0 W on every band, TUNE included; the owner's radio is fine. Cause found in
+  rtcore/cal.c: one group whose power table failed the plausibility check threw the whole block away, and ICOM's ROM default has
+  FIDV / DIDV 0 / 0 (no PA gate bias) in every group. The diode matrix is not involved (the product firmware never reads it).
+- Now only that group's power table (Po points, power curve, APC words) is ICOM's default; its bias, drive bytes, ICCV, the other
+  groups and the receive values stay the radio's (as ICOM's firmware uses them). An erased bias pair (FF / FF) is the default 0 / 0.
+  A block with no plausible group (blank) is still replaced as a whole. `tx cal` and the log name a replaced group.
+- A key with FIDV / DIDV 0 / 0 still keys (no new refusal) but says so: RT-core log "tx: NO RF ... no PA bias", EV_TX_STATE flag
+  O705_TXF_NOBIAS 0x10 (docs/API.md), the application's message "TX: no PA bias in the calibration - no RF output" when no
+  other message is shown (rad_tx_flags keeps only the frequency warnings).
+- Tests: fw-tx/cal_group, fw-tx/cal_nobias (RED on 20261227v02, GREEN now); all 16 fw suites pass.
+
 # fw 20261227v02: CESSB on by default (6 dB), measured on the radio; console `tx play` (2026-12-27)
 
 - 20261227v01: console `tx play <file.WAV>` - a mono 16-bit WAV from \OPEN705\REC through the microphone chain for one USB / LSB key
