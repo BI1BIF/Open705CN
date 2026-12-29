@@ -3291,6 +3291,31 @@ def t_po_balance():
     return bad
 
 @test
+def t_pocv_rx():
+    """20261228 (radio: every key rose over ~1.2 s to full power, CW included): POCV (IC111 DA1, the APC target, SM p.86 IC1051 + / R1066 and
+    R1059 -> the AM half) is held in receive, as stock writes it at the band set-up already in receive (main/diag/M_TX.md 2.2) and keeps it at
+    the un-key (2.4: only DRIV / FIDV / DIDV go to 0). With POCV 0 both halves of IC1051 pull the gain bus (C1008 2.2 uF) down through D1052 /
+    D1051; after the key it recharged only through R1009 4.7 M. Receiver running, TX disabled: DA1 = the 100 % POCV of the TX frequency's row
+    within 1 s; tuned to another row: rewritten; keyed at 10 %: the key's own POCV; after the un-key: the receive POCV again (never 0)"""
+    s, p, C = con_session(); bad = []
+    import re
+    p.call(F.SET_FREQ, F.freq(14200000)); s.run_for(1.2)
+    rx14 = dm(s, 1)
+    ok(rx14 >= 150, "receive, TX disabled, 14.2 MHz: POCV %d (want the 100 %% value, >= 150)" % rx14, bad)
+    p.call(F.SET_FREQ, F.freq(144200000)); s.run_for(1.2)
+    rx144 = dm(s, 1)
+    ok(rx144 >= 150, "receive, 144.2 MHz: POCV %d" % rx144, bad)
+    C.cmd(s, "tx enable on")
+    t, on, lg = con_tune(s, p, C, 14200000, secs=2, pct=10, settle=0.6)
+    m = re.search(r"POCV (\d+)", on or "")
+    ok(m and dm(s, 1) == int(m.group(1)) and int(m.group(1)) < rx14, "keyed at 10 %%: POCV %d, ON line %r (receive %d)" % (dm(s, 1), on, rx14), bad)
+    con_off_wait(s, C); s.run_for(0.5)
+    ok(dm(s, 1) == rx14, "after the un-key: POCV %d, want the receive value %d" % (dm(s, 1), rx14), bad)
+    ok(not s.m.violations, "violations %s" % s.m.violations[:3], bad)
+    return bad
+
+
+@test
 def t_idle_bias():
     """20261221 (owner: the 4 m bias alignment of SM p.23 by hand, RAM only): `tx bias 2 100 200` (group 2 = 70M) then `tx idle 3` at 70.2
     MHz: keyed with DRIV 0, POCV 0, the IF-DSP output 60 dB down (7E 05 00 3C), FIDV 100 / DIDV 200 on IC131; no RF (PA model 0 mW); at the

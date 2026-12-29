@@ -86,6 +86,9 @@ def pack(bits):
 
 def rx_dac_word(n, ch, val):
     """a D/A word the RECEIVE path may send (rf_path.c): IC131 only - 0 to any channel, the stock set-up words, VUT1V / VUT2V / TRAPV"""
+    # 20261228 (product): IC111 (DMSTB) channel 1 = POCV held in receive as stock (main/diag/M_TX.md 2.2: written at the band set-up
+    # already in receive), with the BH2226 set-up words first; any other IC111 channel in receive stays a violation
+    if n == "DMSTB": return ch == 1 or (ch, val) in ((9, 0), (12, 255), (15, 255))
     return n == "DPSTB" and (val == 0 or ch in (3, 4, 5) or (ch, val) in ((12, 255), (15, 255)))
 
 
@@ -139,7 +142,8 @@ class RfBus:
             if cur[n] != old[n]: self.log.append((round(b.t(), 6), n, cur[n]))
         resl = 1 if cur["RESL"] == 1 else 0
         # (DPSTB driven LOW is the receive path selecting IC131 for one of its own words: the word itself is judged below)
-        if resl and not b.tx_allowed and (cur["DMSTB"] != 1 or cur["DPSTB"] not in (0, 1)):
+        # (20261228: DMSTB LOW likewise for IC111 words in receive - POCV / the set-up words, judged below)
+        if resl and not b.tx_allowed and (cur["DMSTB"] not in (0, 1) or cur["DPSTB"] not in (0, 1)):
             if not self.resl_bad:
                 self.resl_bad = True
                 b.violation("RESL (P10_6) high outside the tx group while DMSTB / DPSTB are not both driven high (%s / %s)" % (cur["DMSTB"], cur["DPSTB"]))
