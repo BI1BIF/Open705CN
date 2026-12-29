@@ -502,7 +502,8 @@ def t_ui():
 
 BENCH_ITEMS = ("FARGAN synthesis", "RADE V1 decoder", "RADE V1 modem RX in sync", "RADE V1 acquisition", "RADE V2 decoder",
                "LPCNet analysis", "RADE V1 encoder", "RADE V1 OFDM modulator", "RADE V2 encoder",
-               "FARGAN mini", "RADE V2 receiver in sync", "RADE V2 receiver searching", "RADE V2 transmitter")   # (20261225: + phase 2)
+               "FARGAN mini", "RADE V2 receiver in sync", "RADE V2 receiver searching", "RADE V2 transmitter",
+               "RADE V2 band-pass")   # (20261225: + phase 2; 20261229: + the V2 band-pass alone, issue #6)
 BENCH_CHAINS = ("RADE V1 RX in sync", "RADE V1 RX searching", "RADE V2 RX in sync, full FARGAN", "RADE V2 RX in sync, mini-FARGAN",
                 "RADE V2 RX searching", "RADE V1 TX", "RADE V2 TX")
 
@@ -561,6 +562,14 @@ def t_bench_rade():
     ok(re.search(r"RADE V2 receiver in sync[^:]*: in sync after \d+ symbols", log) is not None, "V2 receiver: no sync: %s" % log[-800:], bad)
     pm = re.search(r"= RADE V2 RX in sync, mini-FARGAN: (\d+)\.\d %", log); pf = re.search(r"= RADE V2 RX in sync, full FARGAN: (\d+)\.\d %", log)
     ok(pm and pf and int(pm[1]) < int(pf[1]), "V2 RX mini %s vs full %s" % (pm and pm[0], pf and pf[0]), bad)
+    # 20261229 (issue #6): rade_c 5f4b682 filters the band-pass in blocks over a contiguous delay line; open705 runs that loop in NEON
+    # (main/rade/port/rade_bpf_neon.c). Before: 511 769 cycles a 160-sample symbol (6.7 % of the CPU, in the V2 receiver and again in
+    # the transmitter). The NEON filter must give rade_c's C filter's output bit for bit (the module compares them at set-up, block
+    # sizes 1 .. 300, in place too) and cost at most a quarter of the old one.
+    ok(re.search(r"band-pass: NEON = rade_c C bit for bit, \d+ samples", log) is not None, "band-pass NEON vs C: %s" % log[-800:], bad)
+    g = re.search(r"RADE V2 band-pass[^:]*: \d+ calls, avg (\d+) cyc", log)
+    bp = int(g[1]) if g else 0
+    ok(0 < bp <= 128_000, "V2 band-pass %d cycles a 20 ms symbol (rade_c 9d7a950: 511 769)" % bp, bad)
     ok("fault" not in log.lower().split("fdv bench: rade")[-1], "a fault during the bench: %s" % log[-600:], bad)
     st = fdv(s, "bench")
     ok("done" in st and "FAILED" not in st, "status %r" % st[-400:], bad)

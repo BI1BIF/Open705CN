@@ -104,6 +104,7 @@ static union {
     struct { float pcm[FARGAN_FRAME_SIZE]; float feat[NB_FEATURES]; } fm;          /* (the mini-FARGAN's state: FM, in the arena) */
     struct { float feat[RADE_V2_FEATURES_OUT]; int pos, syms, synced; } r2;
     struct { float f[RADE_V2_FRAMES_PER_STEP * RADE_V2_NB_TOTAL_FEATURES]; RADE_COMP out[RADE_V2_NMF]; } t2;
+    struct { RADE_COMP in[RADE_V2_SYM_LEN], out[RADE_V2_SYM_LEN]; } b2;
 } *U;
 /* the V2 items (20261225): the mini-FARGAN's state and blob copy, the V2 receiver / transmitter, the receiver's input signal */
 static void *FM;
@@ -126,9 +127,10 @@ static const char *const NAMES[RADEB_NITEMS] = {
     "RADE V1 acquisition, 1/16 of a 120 ms frame", "RADE V2 decoder, 40 ms latent", "LPCNet analysis, 10 ms frame",
     "RADE V1 encoder, 40 ms", "RADE V1 OFDM modulator, 120 ms frame", "RADE V2 encoder, 40 ms",
     "FARGAN mini (ezDV PR 62, int8), 10 ms frame", "RADE V2 receiver in sync, 20 ms symbol", "RADE V2 receiver searching, 20 ms symbol",
-    "RADE V2 transmitter, 40 ms frame",
+    "RADE V2 transmitter, 40 ms frame", "RADE V2 band-pass, 20 ms symbol",
 };
-static const uint32_t RATE[RADEB_NITEMS] = { 100000, 25000, 8333, 133333, 25000, 100000, 25000, 8333, 25000, 100000, 50000, 50000, 25000 };
+static const uint32_t RATE[RADEB_NITEMS] = { 100000, 25000, 8333, 133333, 25000, 100000, 25000, 8333, 25000, 100000, 50000, 50000, 25000,
+                                              50000 };
 static const char *name(int i) { return i >= 0 && i < RADEB_NITEMS ? NAMES[i] : "?"; }
 static uint32_t rate_milli(int i) { return i >= 0 && i < RADEB_NITEMS ? RATE[i] : 0u; }
 
@@ -280,6 +282,17 @@ static int open_body(int item, int int8, uint32_t *need)
         o705_radeencv2_w = (const WeightArray (*)[])w;
         if (rade_tx_v2_init(TX2, 1)) return -2;
         break;
+    case RADEB_BPF2: {                                  /* the band-pass as rade_rx_v2_init sets it up (14 carriers, 1.2 x their width) */
+        rade_v2_ofdm *o = take(sizeof *o);
+        float w0, wN;
+        if (!o || !(bpf = take(sizeof *bpf))) break;
+        rade_v2_ofdm_init(o);
+        w0 = o->w[0]; wN = o->w[RADE_V2_NC - 1];
+        rade_bpf_init(bpf, RADE_BPF_NTAP, (float)RADE_FS, 1.2f * (wN - w0) * (float)RADE_FS / (2.0f * (float)M_PI),
+                      (wN + w0) * (float)RADE_FS / (2.0f * (float)M_PI) / 2.0f, RADE_V2_SYM_LEN + RADE_BPF_NTAP);
+        for (int i = 0; i < RADE_V2_SYM_LEN; i++) { U->b2.in[i].real = frnd(0.5f); U->b2.in[i].imag = frnd(0.5f); }
+        w = (const WeightArray *)1;
+        break; }
     default: return -2;
     }
     if (!w) goto small;
@@ -359,6 +372,10 @@ static void step_body(void)
     case RADEB_TX2:
         for (int i = 0; i < RADE_V2_FRAMES_PER_STEP * RADE_V2_NB_TOTAL_FEATURES; i++) U->t2.f[i] = frnd(1.0f);
         chk += (uint32_t)rade_tx_v2_process(TX2, U->t2.out, U->t2.f) + (uint32_t)(int32_t)(U->t2.out[3].real * 1000.0f);
+        break;
+    case RADEB_BPF2:
+        rade_bpf_process(bpf, U->b2.out, U->b2.in, RADE_V2_SYM_LEN);
+        chk += (uint32_t)(int32_t)(U->b2.out[17].real * 1000.0f);
         break;
     case RADEB_SYNC1: sync1_step(); break;
     case RADEB_ACQ1: acq1_step(); break;

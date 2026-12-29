@@ -31,6 +31,9 @@ enum {
                            one 20 ms symbol of a V2 modem signal made by the module (smooth latents)            50 / s */
     RADEB_RX2S,         /* the same receiver searching (noise in)                                                  50 / s */
     RADEB_TX2,          /* the whole RADE V2 transmitter (rade_tx_v2_process: encoder, OFDM, TX band-pass), 40 ms 25 / s */
+    /* 20261229 (issue #6: rade_c 5f4b682's block band-pass) */
+    RADEB_BPF2,         /* the V2 receiver's band-pass alone (rade_bpf_process, 101 taps), one 20 ms symbol = 160 samples; the
+                           transmitter's is the same filter at the same rate. Part of RADEB_RX2 / RX2S / TX2, shown on its own   50 / s */
     RADEB_NITEMS
 };
 struct radeb_exports {
