@@ -652,8 +652,8 @@ static unsigned po_k(uint32_t hz, unsigned mw)   /* the Po correction x 1000 at 
 }
 static int pocorr_describe(char *o, int cap)   /* 20261222v94 `tx pocorr`: which band rows have Po factors (measured) and which do not (x1.000); v98: two anchors a point */
 {
-    int n = snprintf_(o, cap, "tx: Po meter correction %s\n", X.pocorr ? "ON (`tx pocorr off`; setting txpocorr, MENU > Meters > Po bench correction)"
-                      : "OFF (default: the meter shows the raw Po of this radio's calibration table; the table below was measured on one radio - `tx pocorr on`)");
+    int n = snprintf_(o, cap, "tx: Po meter correction %s\n", X.pocorr ? "ON (one radio's table)"
+                      : "OFF (default: raw Po)");
     if (n < cap) n += snprintf_(o + n, cap - n, "tx: Po meter correction (display only: drive, APC, 4 m cap, PA guards and SWR use the raw power); factor = Siglent / raw Po (2026-12-22, 13.0 V, 50 dB pad, TUNE 3 s), x<at 10 %%>/<at 100 %%> a point, linear in raw power and in frequency\n");
     uint32_t have = 0; int run0 = -1;
     for (unsigned r = 0; r < POCORR_N && n < cap; r++) {
@@ -2603,7 +2603,7 @@ static int con_status(char *o, int cap)
                   K.mode == TXMODE_TUNE ? "tune" : K.mode == O705_MODE_USB ? "usb" : K.mode == O705_MODE_LSB ? "lsb" : K.mode == O705_MODE_CW ? "cw" : K.mode == O705_MODE_AM ? "am" : "fm",
                   K.pct, K.last[0] ? K.last : "-", X.reason, rname(X.reason), X.why[0] ? " - " : "", X.why);
     if (n < cap && !X.pocorr)   /* 20261228 (issue 16): the bench correction off (default) - the raw Po */
-        n += snprintf_(o + n, cap - n, "tx: Po %u.%u W (raw: this radio's calibration table, bench correction off - `tx pocorr on`), SWR %u.%02u, ALC %u, Id %u mA, Vd %u mV, THML %u (FORL %u REFL %u IDL %u)%s\n",
+        n += snprintf_(o + n, cap - n, "tx: Po %u.%u W (raw), SWR %u.%02u, ALC %u, Id %u mA, Vd %u mV, THML %u (FORL %u REFL %u IDL %u)%s\n",
                        po_mw(X.forl, tgrp(X.band)) / 1000u, po_mw(X.forl, tgrp(X.band)) / 100u % 10u, swr100(rho) / 100u, swr100(rho) % 100u, X.alc, X.idl * 1000u / 780u,
                        X.vdl * 1000u / 53u, X.thml, X.forl, X.refl, X.idl, X.st == 2 ? "" : " (last values)");
     else if (n < cap) n += snprintf_(o + n, cap - n, "tx: Po %u.%u W (raw %u.%u W x %u.%03u, 20261222v98 Siglent table), SWR %u.%02u, ALC %u, Id %u mA, Vd %u mV, THML %u (FORL %u REFL %u IDL %u)%s\n",
@@ -2886,7 +2886,7 @@ int tx_console(const char *arg, char *o, int cap)
                          "tx cal                    the calibration block's transmit bytes per group (EEPROM 0x3FD00, read only)\n"
                          "tx bias4m on|off          60..74.8 MHz: group 1's PA bias while group 2's was never aligned (RAM, on at power-on)\n"
                          "tx tbl4m on|off           60..74.8 MHz: group 1's Po points / power curve / drive bytes while group 2's were never aligned (RAM, on)\n"
-                         "tx pocorr [on|off]        the Po meter bench correction (one radio's Siglent table, display only; off by default: the raw Po)\n"
+                         "tx pocorr [on|off]        Po meter bench table (one radio; off)\n"
                          "tx drv4m <0..100>         60..74.8 MHz: DRIV counts added (RAM, 0 at power-on)\n"
                          "tx bias [<g> <fidv> <didv>|<g> off]  PA / driver bias of group g by hand (RAM)\n"
                          "tx idle <1..10 s>         TUNE with no drive: the idling current Id (SM p.23)\n"

@@ -3228,7 +3228,7 @@ def t_po_corr_off():
     hz = 144200000
     con_tune(s, p, C, hz, secs=3, pct=100, settle=0.8)
     t = C.cmd(s, "tx status")
-    m = re.search(r"tx: Po (\d+)\.(\d) W \(raw: this radio's calibration table, bench correction off - `tx pocorr on`\)", t)
+    m = re.search(r"tx: Po (\d+)\.(\d) W \(raw\), SWR", t)
     ok(m and int(m.group(1)) * 10 + int(m.group(2)) > 0, "off: status %r" % t[:400], bad)
     ok("Siglent table" not in t, "off: the factor still shown: %r" % t[:400], bad)
     con_off_wait(s, C)
