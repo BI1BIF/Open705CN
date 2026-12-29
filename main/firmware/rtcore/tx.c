@@ -291,7 +291,7 @@ static struct {
     volatile uint8_t bt_keyed;              /* 20261216v05: keyed by the headset PTT (the interrupt: un-keyed at once when the headset link goes) */
     uint8_t btg_sent;                       /* 20261216v07: the 7E 0A gain sent with this headset key (0xFF none): a change while keyed goes at once */
     uint8_t pocorr;                         /* 20261228 (issue 16): the Po meter bench correction (txpocorr, default OFF: the table was measured on one radio) */
-    uint8_t pocv_rx, pocv_row;              /* 20261228: POCV (IC111 DA1) held in receive, as stock (pocv_poll), and the band row it was computed for (0xFF: none) */
+    uint8_t pocv_rx, pocv_row, iccv_rx;              /* 20261228: POCV (IC111 DA1) held in receive, as stock (pocv_poll), and the band row it was computed for (0xFF: none) */
     uint8_t cessb, cessb_lvl;               /* 20261225 (issue 12): CESSB on (txcessb, default ON since 20261227) and its level in dB (txcessbl 1..12, default 6): 7E 0E with every voice key-up */
 } X = { .btg_sent = 0xFFu, .timeout_s = 180, .rx_hz = 7074000u, .rx_mode = O705_MODE_USB, .scope_rate = 0, .w_rx = W_RX, .w_tx2 = W_TX2, .w_tx3 = W_TX3, .micg = MICGAIN_DEF, .usbmod = 50,
         .txbw = TXBW_DEF, .blank_ms = TXBLANK_DEF, .gate = 1, .gthr = GTHR_DEF, .blank_auto = 1, .cessb = 1, .cessb_lvl = CESSB_LVL_DEF, .pocv_row = 0xFFu };   /* (20261227: CESSB on by default, owner + radio measurements) */
@@ -1101,7 +1101,7 @@ static void micbs_rx(int on)
         (void)rfp_resume();
     }
     X.dac[DM][CH_MICBS] = (uint8_t)(on ? 255u : 0u);
-    log_printf("tx: MICBS %s in receive (%s)", on ? "255" : "0", on ? "TX enabled in a voice mode: the mic supply stays on, no step at the key" : "TX off / not a voice mode / TUNE");
+    log_printf("tx: MICBS %s in receive (%s)", on ? "255" : "0", on ? "voice mode, TX enabled" : "TX off / not voice / TUNE");
 }
 /* 20261228 (radio: every key - CW, voice, TUNE - rose over ~1.2 s to full power; zero span 14.2 MHz 100 %: 0.08 W at +0.12 s, 9.6 W at +1.2 s,
  * slower with `tx att 6` / 12; ALC 1023 at the key): POCV (IC111 DA1) is held in receive. SM p.86: the APC gain bus (C1008 2.2 uF, IC1001
@@ -1112,23 +1112,27 @@ static void micbs_rx(int on)
  * receive (main/diag/M_TX.md 2.2) and leaves it at the un-key (2.4: only DRIV / FIDV / DIDV go to 0): the bus rests high and the APC
  * pulls it down to the target within ms of the key (R1061 1.8 k x C1008 ~4 ms). Receive POCV = the 100 % value of the TX frequency's
  * band row (the key writes its own value first); written on a row change only (the RF / PA bus is lent, as micbs_rx); the receiver
- * stopped = the RF path down (RESL resets IC111): written again after the restart. */
-static unsigned pocv_rx_want(void) { struct vals v; C = cal_get(); values(vfo_tx_hz(), 100u, 0xFFFFu, 0u, 0, &v); return v.pocv; }   /* (vd 0xFFFF: no supply limit, as before the first key) */
+ * stopped = the RF path down (RESL resets IC111): written again after the restart.
+ * 20261229 (radio 20261229v01: POCV 204 held, still ~1.2 s): ICCV (IC111 DA3) is held as well. IC1052 pin 7 (IDP vs ICCV, R1077 270 k)
+ * pulls the bus down via D1056 / R1076 470 R when ICCV < IDP: ICCV 0 in receive held it at ~0.6 V. Stock writes ICCV at the band set-up
+ * too (M_TX.md 2.2). Radio 20261229v03 (Siglent, zero span): TUNE 1 / 10 / 100 % full power in 8 - 12 ms, overshoot <= 3 %; CW 100 %
+ * 14.2 / 144.2 MHz +5 % for ~4 ms; AM 120 ms (the IF-DSP AM ramp); 50 / 432 MHz 12 ms; 630 m within 0.12 s. */
+static unsigned pocv_rx_want(unsigned *iccv) { struct vals v; C = cal_get(); values(vfo_tx_hz(), 100u, 0xFFFFu, 0u, 0, &v); *iccv = v.iccv; return v.pocv; }   /* (vd 0xFFFF: no supply limit, as before the first key) */
 static void pocv_poll(void)
 {
     static uint32_t t_last;
-    unsigned want; int row;
-    if (!rx_running()) { X.pocv_rx = 0; X.pocv_row = 0xFFu; return; }
+    unsigned want, iccv; int row;
+    if (!rx_running()) { X.pocv_rx = X.iccv_rx = 0; X.pocv_row = 0xFFu; return; }
     if (X.hw != HW_IDLE) return;
     row = band_of(vfo_tx_hz());
     if (row == X.pocv_row || tick_ms - t_last < 200u) return;
     t_last = tick_ms;
-    want = pocv_rx_want();
+    want = pocv_rx_want(&iccv);
     rfp_lend();
     if (rfb_reopen() == RFB_OK) {
         dac_word(DM, 9, 0); dac_word(DM, 12, 0xFF); dac_word(DM, 15, 0xFF);   /* IC111's set-up words first (the receive path never selects it: micbs_rx v24) */
-        dac_word(DM, CH_POCV, want); rfb_close();
-        X.pocv_rx = (uint8_t)want; X.pocv_row = (uint8_t)row; X.dac[DM][CH_POCV] = (uint8_t)want;
+        dac_word(DM, CH_POCV, want); dac_word(DM, CH_ICCV, iccv); rfb_close();   /* 20261229: ICCV too (IC1052 pin 7 pulled the bus down via D1056 with ICCV 0) */
+        X.pocv_rx = (uint8_t)want; X.pocv_row = (uint8_t)row; X.dac[DM][CH_POCV] = (uint8_t)want; X.iccv_rx = (uint8_t)iccv; X.dac[DM][CH_ICCV] = (uint8_t)iccv;
     }
     (void)rfp_resume();
 }
@@ -1207,8 +1211,8 @@ static void give_back(int fast)
     X.tone_arm = 0;
     X.keyok = 0;
     REG32(GPIO_PSR(4)) = (uint32_t)B_SCTXS << 16;
-    if (rfb_reopen() == RFB_OK) { for (int ch = 1; ch <= 8; ch++) { dac_word(DM, (unsigned)ch, ch == CH_MICBS && X.micbs_rx ? 255u : ch == CH_POCV ? X.pocv_rx : 0u); dac_word(DP, (unsigned)ch, 0); } rfb_close(); }   /* (20261228: POCV back to the receive value, never 0: pocv_poll) */   /* v22: MICBS held (TX enabled, voice mode) */
-    memset(X.dac, 0, sizeof X.dac); if (X.micbs_rx) X.dac[DM][CH_MICBS] = 255; X.dac[DM][CH_POCV] = X.pocv_rx;
+    if (rfb_reopen() == RFB_OK) { for (int ch = 1; ch <= 8; ch++) { dac_word(DM, (unsigned)ch, ch == CH_MICBS && X.micbs_rx ? 255u : ch == CH_POCV ? X.pocv_rx : ch == CH_ICCV ? X.iccv_rx : 0u); dac_word(DP, (unsigned)ch, 0); } rfb_close(); }   /* (20261228: POCV back to the receive value, never 0: pocv_poll) */   /* v22: MICBS held (TX enabled, voice mode) */
+    memset(X.dac, 0, sizeof X.dac); if (X.micbs_rx) X.dac[DM][CH_MICBS] = 255; X.dac[DM][CH_POCV] = X.pocv_rx; X.dac[DM][CH_ICCV] = X.iccv_rx;
     tras_set(0);                            /* 20261218v29: the SEND jack open only now: the drive at 0, SCTXS low, the T/R switch back */
     announce_off();                        /* v25: SCTXS low, PA / D/A back: the state now - the receiver's retune + lock wait below take ~300 ms */
     rfp_resume();                           /* receive frames, PA byte 0, tuned-filter D/A of the path (rfpath.c) */
@@ -1384,9 +1388,9 @@ static int key_up_a(void)
     rfp_lend();
     if (rfb_reopen() != RFB_OK) return key_fail(O705_TXR_FAULT, "RF / PA bus not available");
     if (!X.voice) X.micbs_rx = 0;                                  /* v22: CW / TUNE: MICBS 0 as stock (micbs_poll sets it again in receive) */
-    memset(X.dac, 0, sizeof X.dac); if (X.micbs_rx) X.dac[DM][CH_MICBS] = 255; X.dac[DM][CH_POCV] = X.pocv_rx;     /* v22: MICBS held (TX enabled, voice mode): never 0 between the overs; 20261228: the shadow = the receive POCV written below (a 0 target, `tx idle`, is then written) */
+    memset(X.dac, 0, sizeof X.dac); if (X.micbs_rx) X.dac[DM][CH_MICBS] = 255; X.dac[DM][CH_POCV] = X.pocv_rx; X.dac[DM][CH_ICCV] = X.iccv_rx;     /* v22: MICBS held (TX enabled, voice mode): never 0 between the overs; 20261228: the shadow = the receive POCV written below (a 0 target, `tx idle`, is then written) */
     for (int c = DM; c <= DP; c++) { dac_word(c, 9, 0); dac_word(c, 12, 0xFF); dac_word(c, 15, 0xFF); }
-    for (int ch = 1; ch <= 8; ch++) { dac_word(DM, (unsigned)ch, ch == CH_MICBS && X.micbs_rx ? 255u : ch == CH_POCV ? X.pocv_rx : 0u); dac_word(DP, (unsigned)ch, 0); }   /* (20261228: POCV not dropped to 0 at the key: pocv_poll) */
+    for (int ch = 1; ch <= 8; ch++) { dac_word(DM, (unsigned)ch, ch == CH_MICBS && X.micbs_rx ? 255u : ch == CH_POCV ? X.pocv_rx : ch == CH_ICCV ? X.iccv_rx : 0u); dac_word(DP, (unsigned)ch, 0); }   /* (20261228: POCV not dropped to 0 at the key: pocv_poll) */
     rx_pins(1);
     values(X.hz, X.pct, X.vd_f, X.level >= 2 ? C[0x5E + 8 * tgrp(i) + 5] : 0u, 0, &v);
     dac_set(DM, CH_ICCV, v.iccv); dac_set(DP, CH_VUT1V, v.vut1); dac_set(DP, CH_VUT2V, v.vut2); dac_set(DP, CH_TRAPV, v.trapv);

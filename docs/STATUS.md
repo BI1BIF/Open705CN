@@ -1,5 +1,21 @@
 > **2026-12-17 restructure:** the sources moved into one directory per chip; paths in the history below are the old ones. Old -> new: `boot/` -> `main/bootloader/start/`, `svc/` -> `main/bootloader/core/`, `fw/` -> `main/firmware/`, `diag/` -> `main/diag/`, `inst/` -> `main/installer/`, `drv/` -> `main/drivers/`, `digi/` -> `main/digi/`, `probes/` -> `main/probes/`, `fonts/` -> `main/fonts/`, `subcpu/` -> `sub/`, `ifdsp/` -> `dsp/`, root scripts (`build*.sh`, `test_all.sh`, `run_tests.sh`, `run_qemu.sh`, `dk.sh`) -> `scripts/`; `fpga/`, `emu/`, `tools/` stay.
 
+# fw 20261229v04: full power within ~12 ms of the key - POCV and ICCV held in receive (2026-12-29)
+
+- Cause of the ~1.2 s rise (SM p.86): the APC gain bus (C1008 2.2 uF -> IC1001 -> Q1001 -> ALCV) is pulled up only by R1009 4.7 M
+  (+ R1051 1 M with NASBS); every loop can only pull it down through a diode: IC1051 pin 7 (FORP vs POCV) via D1052, its AM half via
+  D1051, IC1052 pin 1 (REFP) via D1053, IC1052 pin 7 (IDP vs ICCV) via D1056 / R1076 470 R. In receive open705 wrote POCV 0 and
+  ICCV 0, so IC1051 and the IDP half of IC1052 held the bus at ~0.6 V; after the key it recharged through the megohms.
+- 20261228v05 held only POCV in receive: no change on the radio (the IDP half still held the bus). Reverted for v0.16, restored here
+  with ICCV held too: `pocv_poll` writes the 100 % POCV and the ICCV of the TX frequency's band row (stock writes both at the band
+  set-up in receive, main/diag/M_TX.md 2.2); key-up / un-key keep them instead of 0.
+- Radio (20261229v03 / v04, Siglent through the 50 dB pad, zero span, video trigger): TUNE 14.2 MHz 1 % 0.11 W in 8 ms (peak 0.13),
+  10 % 0.94 W in 12 ms (peak 0.98 / 0.90), 100 % 9.85 W in 12 ms (peak 9.93 / 9.64); CW 100 % 7.03 / 14.2 / 144.2 MHz: 8.9 - 10.1 W
+  at 4 ms, peak +5 - 6 % for ~4 ms; 50.1 / 432.2 MHz TUNE 100 % 9.4 W in 12 ms (peak +3 %); AM 100 % 2.37 W in 120 ms (the IF-DSP AM
+  ramp, was ~2 s); 630 m 8.3 W within the first 0.12 s sample. Before (v02): every mode ~1.2 s.
+- Test fw-tx pocv_rx: ICCV in receive and after the un-key (RED on the v02 image: POCV 0, ICCV 0; GREEN on v03 / v04).
+- Image: one long MICBS log text shortened (IMAGE 1887404, under the 90 % check).
+
 # fw 20261229v02: v0.16 candidate - pocorr off + AM ratio + stock Po formula, measured on the radio (2026-12-29)
 
 - Branch v016 = 20261228v02 (pocorr off) + v03 (AM ratio) + v04 (Po power balance). The v05 ramp change (POCV held in receive) is

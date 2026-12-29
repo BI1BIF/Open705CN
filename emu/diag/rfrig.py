@@ -88,7 +88,8 @@ def rx_dac_word(n, ch, val):
     """a D/A word the RECEIVE path may send (rf_path.c): IC131 only - 0 to any channel, the stock set-up words, VUT1V / VUT2V / TRAPV"""
     # 20261228 (product): IC111 (DMSTB) channel 1 = POCV held in receive as stock (main/diag/M_TX.md 2.2: written at the band set-up
     # already in receive), with the BH2226 set-up words first; any other IC111 channel in receive stays a violation
-    if n == "DMSTB": return ch == 1 or (ch, val) in ((9, 0), (12, 255), (15, 255))
+    # 20261229: channel 3 = ICCV likewise (stock writes it at the band set-up in receive; ICCV 0 held the APC bus down via IC1052 / D1056)
+    if n == "DMSTB": return ch in (1, 3) or (ch, val) in ((9, 0), (12, 255), (15, 255))
     return n == "DPSTB" and (val == 0 or ch in (3, 4, 5) or (ch, val) in ((12, 255), (15, 255)))
 
 
