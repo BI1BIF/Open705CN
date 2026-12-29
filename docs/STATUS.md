@@ -40,29 +40,6 @@
 - Radio verification pending: the radio dropped off the remote USB list at ~00:09 (owner to power it on). To check: `tx cal` balance line,
   then steady-state Po vs Siglent at 10 / 25 / 50 / 100 % on 0.475 / 14.2 / 50.1 / 144.2 / 432.2 MHz.
 
-# fw 20261228v05 (branch fix-ramp): POCV held in receive - the ~1.2 s power rise at every key (2026-12-29)
-
-- Radio (20261228v01, Siglent zero span, 50 dB pad, 13 V supply): every key - CW, USB, FM, AM, TUNE - rose slowly to full power.
-  14.2 MHz TUNE: 1 % 1->90 % in 735 ms, 10 % 937 ms, 25 % 975 ms, 100 % 969 ms (0.08 W at +0.12 s, 9.6 W at +1.2 s); 144.2 MHz
-  100 % 921 ms; the same shape with `tx att 6` / 12 (slower, not reaching the APC limit within 1.6 s); `tx status` during the rise:
-  ALC 1023 at the key, falling to ~518 at full power. Not the IF-DSP ramp (22 ms; CW has none), not the PA bias (R949 100 R /
-  C947-C948 0.2 uF, SM p.93), not AMS (AM rises slower).
-- Cause (SM p.86): the APC gain bus (C1008 2.2 uF; IC1001 -> Q1001 -> ALCV) is pulled UP only by R1009 4.7 M (+ R1051 1 M via
-  Q1053 / Q1051 with NASBS) and pre-charged through R1007 / D1004 / D1001; the loops can only pull it DOWN: IC1051 pin 7 (FORP vs
-  POCV via R1066) through D1052 / R1061 1.8 k, its other half (POCV via R1059) through D1051 / R1052 680 R, REFP via D1053, IDP via
-  D1056. We wrote POCV only at the key and 0 in receive (key-up and give-back wrote every IC111 channel 0): both IC1051 halves held
-  the bus low in receive, and after the key it climbed through 4.7 M until the APC clamped it - even at 1 % (the low start). Stock
-  writes POCV at the band set-up already in receive (main/diag/M_TX.md 2.2) and does not clear it at the un-key (2.4: DRIV / FIDV /
-  DIDV only): the bus rests high and the APC pulls it down to the target within ms (R1061 x C1008 ~4 ms).
-- Fix (rtcore/tx.c pocv_poll): receive POCV = the 100 % POCV of the TX frequency's band row, written on a row change (a loan of the
-  RF / PA bus with the BH2226 set-up words, as micbs_rx), again after a receiver restart (RESL resets IC111); key-up and give-back
-  write that value to channel 1 instead of 0 (the key then writes its own target; `tx idle` still 0). Emulator rules (emu/diag/rig.py,
-  rfrig.py, test_m_tx.py): IC111 words in receive allowed for channel 1 (POCV) and the set-up words only.
-- Tests: fw-tx pocv_rx (RED on the v05 base: POCV 0 in receive; GREEN); fw-ui meter goldens regenerated (the needle frame moves by
-  a pixel: the one-time bus loan at the receiver start shifts the animation timing; readouts identical).
-- **Radio verification pending**: the radio dropped off the remote USB list at ~00:09 (needs the owner to power it on); rise time
-  and the first 50 ms (overshoot) after the fix are not measured yet.
-
 # fw 20261228v02: the Po meter bench correction is off by default (GitHub issue 16, 2026-12-28)
 
 - Issue 16, KC3PZD on v0.15 (transmits now): 2 m TUNE at 100 % showed Po 15.6 W, above the IC-705's 10 W. `tx status` gave it as
