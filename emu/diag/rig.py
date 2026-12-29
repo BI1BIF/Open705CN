@@ -72,6 +72,8 @@ class DGpio(ub.Gpio):
                     # product v22: MICBS (IC111 channel 4) held while the transmitter is ARMED in a voice mode - DMSTB low around one
                     # word, only on a board that opted in (rx_micbs_ok) and whose bus model judges that word (test_m_tx.TxBus: channel 4 only)
                     rx_word = rx_word or (name == "DMSTB" and d == 0 and getattr(b, "rx_micbs_ok", False))
+                    # 20261228: POCV (IC111 channel 1) held in receive as stock - DMSTB low around one word, judged by the bus model (rx_dac_word)
+                    rx_word = rx_word or (name == "DMSTB" and d == 0 and getattr(getattr(b, "rfbus", None), "rx_dac_word", None) is not None)
                     if d != 1 and not rx_word: b.violation("%s driven (%s) outside the tx group" % (name, d))
                 else: b.tx_seen.add(name)
         if self.driven(4, 12) == 0: b.violation("ESTA (P4_12) driven LOW: a tuner start asks for carrier")
