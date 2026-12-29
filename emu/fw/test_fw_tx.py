@@ -2883,6 +2883,44 @@ def t_cal_group():
 
 
 @test
+def t_am_ratio():
+    """20261228 (radio 2026-12-28: AM carrier 9.3 W at 100 %, 14.2 MHz; the IC-705 is 2.5 W carrier in AM, SM p.24 "HF POWER AM Ratio" set to
+    2.5 W, also 50M / 70M / VHF / UHF): stock FUN_200626f4 scales the APC target in AM by the group's AM ratio byte, POCV = p x corr / d[6]
+    x cal[0x135 + g] / 255 (ROM default 0x7C = 0.486 of the APC voltage, ~2.4 W of 10 W); the drive (DRIV) is not scaled. Here group 0's byte
+    is 0x60, group 3's 0x50: AM at 14.1 MHz / 145 MHz keys with POCV = the USB POCV x byte / 255 and the USB DRIV; USB / FM / CW unchanged
+    (the same POCV as without the byte); `tx cal` prints each group's AM ratio"""
+    import test_fw_console as C
+    c = bytearray(eur_cal()); c[0x135 + 0] = 0x60; c[0x135 + 3] = 0x50
+    s, p = session(cal=bytes(c)); bad = []; res = {}
+    t_end = s.m.t() + 60.0
+    s.m.run(until=lambda: "rx: on " in s.ram_log() or s.m.t() > t_end, chunk=20000, max_seconds=1200); s.run_for(1.0)
+    C.connect(s)
+    C.cmd(s, "tx enable on"); C.cmd(s, "tx power 100")
+    def key(hz, mode):
+        p.call(F.SET_FREQ, F.freq(hz)); s.run_for(0.3)
+        C.cmd(s, "tx mode %s" % mode); s.run_for(0.3)
+        l0 = len(s.ram_log())
+        C.cmd(s, "tx key 2"); s.run_for(0.8)
+        r = (dm(s, 1), dm(s, 2), [x for x in s.ram_log()[l0:].splitlines() if "Hz band row" in x])
+        con_off_wait(s, C)
+        return r
+    for hz, g, b in ((14100000, 0, 0x60), (145000000, 3, 0x50)):
+        u = key(hz, "usb"); a = key(hz, "am"); f = key(hz, "fm"); w = key(hz, "cw")
+        res[hz] = dict(usb=u[:2], am=a[:2], fm=f[:2], cw=w[:2])
+        ok(u[0] > 0 and u[2], "%d Hz USB: not keyed / POCV %s %r" % (hz, u[0], u[2]), bad)
+        ok(a[0] == u[0] * b // 255, "%d Hz AM: POCV %s, want USB %s x %d / 255 = %s (group %d's AM ratio)" % (hz, a[0], u[0], b, u[0] * b // 255, g), bad)
+        ok(a[1] == u[1], "%d Hz AM: DRIV %s, want the USB %s (stock: the drive is not scaled)" % (hz, a[1], u[1]), bad)
+        ok(f[0] == u[0] and w[0] == u[0], "%d Hz FM / CW POCV %s / %s, want the USB %s (only AM is scaled)" % (hz, f[0], w[0], u[0]), bad)
+    t = C.cmd(s, "tx cal")
+    g0 = [x for x in t.splitlines() if "g0 HF" in x]; g3 = [x for x in t.splitlines() if "g3 144M" in x]
+    ok(g0 and "AM ratio 96" in g0[0] and g3 and "AM ratio 80" in g3[0], "tx cal AM ratio: %r / %r" % (g0, g3), bad)
+    C.cmd(s, "tx enable off")
+    ok(not s.m.violations, "violations %s" % s.m.violations[:3], bad)
+    print("am_ratio", res)
+    return bad
+
+
+@test
 def t_cal_nobias():
     """20261228 (issue 16): a key whose PA bias is FIDV / DIDV 0 / 0 (ICOM's ROM default: the idling-current alignment never ran, or no
     usable block) gives no RF. It still keys (no new refusal) but says so: the RT-core logs "no PA bias", EV_TX_STATE carries

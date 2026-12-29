@@ -1,5 +1,21 @@
 > **2026-12-17 restructure:** the sources moved into one directory per chip; paths in the history below are the old ones. Old -> new: `boot/` -> `main/bootloader/start/`, `svc/` -> `main/bootloader/core/`, `fw/` -> `main/firmware/`, `diag/` -> `main/diag/`, `inst/` -> `main/installer/`, `drv/` -> `main/drivers/`, `digi/` -> `main/digi/`, `probes/` -> `main/probes/`, `fonts/` -> `main/fonts/`, `subcpu/` -> `sub/`, `ifdsp/` -> `dsp/`, root scripts (`build*.sh`, `test_all.sh`, `run_tests.sh`, `run_qemu.sh`, `dk.sh`) -> `scripts/`; `fpga/`, `emu/`, `tools/` stay.
 
+# fw 20261228v03: AM - the APC target scaled by the calibration block's AM ratio (2026-12-28)
+
+- Radio 2026-12-28 (fw 20261228v01, Siglent through the 50 dB pad, zero span): AM carrier at RF 100 % 9.3 W on 14.2 MHz. The IC-705 is
+  2.5 W carrier in AM; SM p.24 has "HF POWER AM Ratio" (set to 2.5 W), also for 50M / 70M / VHF / UHF.
+- RE (stock 705E141 main, FUN_200626f4, the per-group part after the power curve): POCV = p x corr / d[6], then, when the VFO's mode
+  code is 6, POCV = POCV x cal[0x135 + g] / 255. cal[0x135..0x139] = one byte per group (ROM default 0x7C = 0.486 of the APC voltage,
+  ~2.4 W of 10 W). The drive (DRIV, FUN_20062a18) is not scaled. The other scaling in the same function, p x cal[0x86] / 255 under flag
+  bit 0x20 of 0x203806f5 (set from a power-source table, cleared with the zero-power bit 3), is the battery / power-source limit, not AM.
+- rtcore/tx.c values(): in AM / AM-D POCV x cal[0x135 + g] / 255 (g = the group whose power curve is used, tbl4m included); `tx cal`
+  prints each group's AM ratio. Every other mode is unchanged.
+- Test fw-tx am_ratio (RED on 20261228v02: AM POCV 215 = USB; GREEN on v03): AM POCV = USB POCV x byte / 255 for group 0 and 3, DRIV
+  unchanged, FM / CW POCV = USB; `tx cal` prints the bytes.
+- Radio verification: NOT done yet - the radio dropped off USB (owner's PC) during the parallel agents' sessions after 00:03 UTC; the
+  v03 install at 00:09 found no bootloader console. To do: AM carrier at 25 / 50 / 100 % on 14.2 / 144.2 MHz (expect ~2.5 W at 100 %
+  with this radio's bytes), FM / CW unchanged.
+
 # fw 20261228v02: the Po meter bench correction is off by default (GitHub issue 16, 2026-12-28)
 
 - Issue 16, KC3PZD on v0.15 (transmits now): 2 m TUNE at 100 % showed Po 15.6 W, above the IC-705's 10 W. `tx status` gave it as

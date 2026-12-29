@@ -678,6 +678,7 @@ static int pocorr_describe(char *o, int cap)   /* 20261222v94 `tx pocorr`: which
     if (n < cap) n += snprintf_(o + n, cap - n, " (rows 21 / 22 = 40 / 45 MHz: TX refused; 25 = 74.8-108 MHz and 26 = airband: not measured)\n");
     return n;
 }
+static int tx_am(void) { return X.mode == O705_MODE_AM || X.mode == O705_MODE_AMD; }   /* 20261228: the key is AM / AM-D (the AM ratio of values()) */
 struct vals { uint8_t pocv, driv, iccv, fidv, didv, vut1, vut2, trapv, p; };
 static unsigned vd_thr(unsigned b) { return ((b - 4u) * 0x6ADu / 100u) * 0x3FFu / 0xCE4u; }
 static void values(uint32_t hz, unsigned pct, unsigned vd, unsigned cap, int tx, struct vals *o)
@@ -708,6 +709,7 @@ static void values(uint32_t hz, unsigned pct, unsigned vd, unsigned cap, int tx,
         for (int j = 0; j < 3; j++) cs[j] = itp8(f16, ax, c, sb + j, 3, n);
     }
     o->p = (uint8_t)p; o->pocv = (uint8_t)(p * corr / d6);
+    if (tx_am()) o->pocv = (uint8_t)((unsigned)o->pocv * c[0x135 + gt] / 255u);   /* 20261228: AM - the APC target x the group's AM ratio (stock FUN_200626f4; SM "AM Ratio" = 2.5 W carrier) */
     if (p < d[6]) {
         if (p < d[5]) { unsigned q = (d[5] - d[0]) & 0xFFu; o->driv = (uint8_t)(((cs[1] - cs[0]) & 0xFFu) * ((p - d[0]) & 0xFFu) / (q ? q : 1u) + cs[0]); }
         else { unsigned q = (d[6] - d[5]) & 0xFFu; o->driv = (uint8_t)(((cs[2] - cs[1]) & 0xFFu) * ((p - d[5]) & 0xFFu) / (q ? q : 1u) + cs[1]); }
@@ -2794,8 +2796,8 @@ int tx_console(const char *arg, char *o, int cap)
             for (int k = 0; k < 7 && n < cap; k++) n += snprintf_(o + n, cap - n, " %u", c[0x5E + 8 * g + k]);
             n += snprintf_(o + n, cap - n, "%s, drive", same ? " (ROM default)" : "");
             for (int k = 0; k < dn[g] && k < 12 && n < cap; k++) n += snprintf_(o + n, cap - n, " %02x", c[df[g] + k]);
-            if (n < cap) n += snprintf_(o + n, cap - n, "%s%s, FIDV / DIDV %u / %u%s, ICCV %u\n", dn[g] > 12 ? " .." : "", cal_drive_default(g) ? " (ROM default: never aligned)" : " (aligned)",
-                                        c[0x124 + g], c[0x129 + g], cal_bias_default(g) ? " (ROM default: never aligned)" : " (aligned)", c[0x12E + g]);
+            if (n < cap) n += snprintf_(o + n, cap - n, "%s%s, FIDV / DIDV %u / %u%s, ICCV %u, AM ratio %u\n", dn[g] > 12 ? " .." : "", cal_drive_default(g) ? " (ROM default: never aligned)" : " (aligned)",
+                                        c[0x124 + g], c[0x129 + g], cal_bias_default(g) ? " (ROM default: never aligned)" : " (aligned)", c[0x12E + g], c[0x135 + g]);
         }
         if (n < cap) n += snprintf_(o + n, cap - n, "tx: 4 m (60..74.8 MHz) uses FIDV / DIDV %u / %u (%s), Po / curve / drive of group %d%s, DRIV + %u (`tx bias4m`, `tx tbl4m`, `tx drv4m`)",
                                     bias4m_val(0x124), bias4m_val(0x129), bias4m_on() ? "group 1's: group 2's never aligned" : "group 2's",
