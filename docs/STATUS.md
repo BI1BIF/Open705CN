@@ -1,5 +1,22 @@
 > **2026-12-17 restructure:** the sources moved into one directory per chip; paths in the history below are the old ones. Old -> new: `boot/` -> `main/bootloader/start/`, `svc/` -> `main/bootloader/core/`, `fw/` -> `main/firmware/`, `diag/` -> `main/diag/`, `inst/` -> `main/installer/`, `drv/` -> `main/drivers/`, `digi/` -> `main/digi/`, `probes/` -> `main/probes/`, `fonts/` -> `main/fonts/`, `subcpu/` -> `sub/`, `ifdsp/` -> `dsp/`, root scripts (`build*.sh`, `test_all.sh`, `run_tests.sh`, `run_qemu.sh`, `dk.sh`) -> `scripts/`; `fpga/`, `emu/`, `tools/` stay.
 
+# fw 20261229v02: v0.16 candidate - pocorr off + AM ratio + stock Po formula, measured on the radio (2026-12-29)
+
+- Branch v016 = 20261228v02 (pocorr off) + v03 (AM ratio) + v04 (Po power balance). The v05 ramp change (POCV held in receive) is
+  reverted: on the radio (20261229v01) POCV 204 was held in receive, yet TUNE on 14.2 MHz still took about 1.2 s to full power at 1, 10
+  and 100 % (zero span, video trigger), as before. No overshoot. The slow rise has another cause - open.
+- Radio, fw 20261229v02 3cdf42e5a796, Siglent through the 50 dB pad (path loss 50.12 - 50.80 dB):
+  - AM carrier, median 1.6 - 3.0 s after the key: 14.2 MHz 25 % 0.47 W, 100 % 2.07 - 2.38 W; 144.2 MHz 25 % 0.38 W, 100 % 2.17 W;
+    432.2 MHz 100 % 2.25 W (v01: 9.3 W at 100 %).
+  - Po on the screen (`tx status`, read about 3 s after the key, past the ramp) vs Siglent, 10 / 50 / 100 %: 14.2 MHz 0.9 / 4.7 / 10.5 W
+    vs 0.92 / 4.71 / 9.63; 50.1 MHz 0.9 / 4.7 / 10.5 vs 0.86 / 4.53 / 9.22; 144.2 MHz 0.8 / 4.5 / 10.3 vs 0.73 / 4.27 / 9.14; 432.2
+    MHz 0.8 / 4.5 / 10.3 vs 0.84 / 4.53 / 9.20. 475 kHz (no ICOM alignment there) 0.7 / 4.1 / 4.5 vs 0.97 / 7.05 / 8.31.
+  - Lesson: a Po reading taken inside the 1.2 s ramp is low; the first sweep on 20261229v01 read `tx status` too early and looked like
+    a failed fix.
+- The radio dropped off USB on 2026-12-28 at about 23:50, a few minutes after 20261228v03 was installed (bootmenu got no answer). The
+  owner restarted it on 2026-12-29 08:26; it came up on v03 and installed v01 / v02 normally. Cause unknown.
+- Emulator on v02: all 16 suites pass (tx 80/80, ui 24/24 after the METER golden was redrawn: only the needle column moved, the needle angle at the capture depends on the build's timing).
+
 # fw 20261228v03: AM - the APC target scaled by the calibration block's AM ratio (2026-12-28)
 
 - Radio 2026-12-28 (fw 20261228v01, Siglent through the 50 dB pad, zero span): AM carrier at RF 100 % 9.3 W on 14.2 MHz. The IC-705 is
