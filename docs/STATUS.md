@@ -16,6 +16,30 @@
   v03 install at 00:09 found no bootloader console. To do: AM carrier at 25 / 50 / 100 % on 14.2 / 144.2 MHz (expect ~2.5 W at 100 %
   with this radio's bytes), FM / CW unchanged.
 
+# fw 20261228v04 (fix-forl): the Po meter divides FORL by the power-balance value, as ICOM's (GitHub issues 16 / 5, 2026-12-29)
+
+- Owner's radio, Siglent steady state (TUNE 8 s, zero span, 2026-12-28 on 20261228v01): the output power is right on every band (10 / 25 /
+  50 / 100 % = 0.73-0.97 / 2.1-2.4 / 4.3-4.7 / 9.1-9.7 W, SM p.24 targets 1 / 2.5 / 5 / 10 W), but FORL is ~0.72-0.85 x the calibration Po
+  points (14.2 MHz 9.68 W: FORL 713, point 6 (10 W) 924), so the raw Po read 35-45 % low. (Max-hold / `tx status` read <= 1.5 s into a key
+  catch the ~1.2 s power rise: measure steady state only.)
+- Not the ADC: ICOM sets ADCSR 0x20BF once (continuous scan, CKS 2; RE notes /data/claude/705/notes_qemu/adc_705patched.c) - the same
+  conversion time as ours; on the radio (temporary `tx adcm`, removed) single CKS 2 / single CKS 7 / two conversions / ICOM's continuous
+  scan gave FORL 703 / 714 / 706 / 649 at the same 9.61 W. FORL reaches the ADC through IC1003 (TLV9002), D1003, R1029 100 / R1037 22k
+  (SM p.86) and R819 1k with 0.01 uF (SM p.85): a low-impedance source.
+- The cause: ICOM's Po meter (decompiled main 1.40, the Po routine at part_010.c ~5530; RE facts) does not interpolate the raw FORL. It
+  takes FORL x point 6 / balance(f), where balance(f) is the FORL at 100 % stored by the power-balance alignment (SM p.24 steps 13-22):
+  HF u16 at cal +0x152 + 2 x sub-band (the 11-entry HF table at 0x202e097c = our sub_hi / sub_i, next to the +0x13E balance bytes and the
+  +0xCD drive bytes), 50M +0x166 x3, 144M +0x16C x3, 430M +0x172 x4 interpolated over the frequency (hz >> 16; the group table at
+  0x20302e50), 70M none; then point 6 is taken x 19/20, and the result is capped at 17.293 W. ICOM's ROM default has balance = point 6
+  (756 / 758): factor 1. The stock meter FORL is a peak hold (FUN_200b5490).
+- rtcore/tx.c: po_ref() + po_mw() as above (4 m with group 1's points under tbl4m: no balance); `tx cal` prints the 20 balance values.
+- SWR: the stock routine (FUN_200b59bc from FUN_200b5a44) takes the raw FORL / REFL and c0 / c1 at +0xA5 + 8g - the same as rho10; no
+  change. Issue 5 (SWR 1.0 on a mismatched antenna) needs a known mismatch (a 2:1 load, SM p.24-31) on the owner's bench.
+- Tests: fw-tx po_balance (new; RED on 7a6f86d: Po 10.0 W where stock gives 17.0 / 10.9 W, no balance line in `tx cal`) -> GREEN;
+  fw-tx 79/79, fw-ui 24/24 (meter goldens regenerated: the Po needle), fw-civ 30/30.
+- Radio verification pending: the radio dropped off the remote USB list at ~00:09 (owner to power it on). To check: `tx cal` balance line,
+  then steady-state Po vs Siglent at 10 / 25 / 50 / 100 % on 0.475 / 14.2 / 50.1 / 144.2 / 432.2 MHz.
+
 # fw 20261228v02: the Po meter bench correction is off by default (GitHub issue 16, 2026-12-28)
 
 - Issue 16, KC3PZD on v0.15 (transmits now): 2 m TUNE at 100 % showed Po 15.6 W, above the IC-705's 10 W. `tx status` gave it as

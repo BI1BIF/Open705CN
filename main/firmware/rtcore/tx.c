@@ -728,12 +728,30 @@ static void values(uint32_t hz, unsigned pct, unsigned vd, unsigned cap, int tx,
         o->trapv = (uint8_t)itp(((ifp_if(hz, rx_if_plan()) - IFP_IF_LOW) & 0xFFFFFu) >> 4, ax_trap, ys, 3, 0, 0);   /* 20261219v13: IF - 38.35 MHz of the plan the sub-CPU keeps for the stock frames */
     }
 }
-static unsigned po_mw(unsigned forl, int g)
+/* 20261228 (GitHub issues 16 / 5; owner's radio, Siglent steady state: FORL ~0.75 x the Po points at the real 10 W on every band): the
+ * POWER BALANCE value of the frequency = the FORL at 100 % stored by the alignment's balance steps (SM p.24 steps 13-22 "HF 1.91M .. 28.5M
+ * Power 100 %", the 50M1 / 50M3, VHF, UHF balance steps): HF u16 at +0x152 + 2 x the sub-band of the +0x13E balance bytes (the same
+ * sub_hi / sub_i), 50M +0x166 x3, 144M +0x16C x3, 430M +0x172 x4 over the +0x148 / +0x14B / +0x14E frequency axes; 70M has none (0).
+ * ICOM's ROM default is point 6 everywhere (factor 1). Stock (decompiled main 1.40: the Po routine with FUN_200b57e8 / the 11-entry HF
+ * table at 0x202e097c, the group table at 0x20302e50) - RE facts, not code. */
+static unsigned po_ref(int g, uint32_t hz)
+{
+    uint16_t ys[4]; const uint16_t *ax; int n, b;
+    if (g == 0) { int k; for (k = 0; k < 10 && hz > sub_hi[k]; k++) { } return c16(C, 0x152 + 2 * sub_i[k]); }
+    if (g == 1) { ax = ax_g1; n = 3; b = 0x166; } else if (g == 3) { ax = ax_g3; n = 3; b = 0x16C; } else if (g == 4) { ax = ax_g4; n = 4; b = 0x172; } else return 0;
+    for (int k = 0; k < n; k++) ys[k] = (uint16_t)c16(C, b + 2 * k);
+    return itp(hz >> 16, ax, ys, n, 0, 0);
+}
+static unsigned po_mw(unsigned forl, int g)  /* the Po of FORL at the current frequency, as ICOM's meter: FORL x point 6 / balance(f), point 6 taken x19/20, capped 17.293 W */
 {
     static const uint16_t mw[7] = { 0, 100, 500, 1000, 2500, 5000, 10000 };
-    uint16_t xs[7]; xs[0] = 0;
+    uint16_t xs[7]; unsigned p6 = c16(C, 0x18 + 14 * g + 12), ref = g == BT(X.band, 5) ? po_ref(g, X.hz) : 0u, v;   /* (tbl4m: group 1's points on 4 m - no balance) */
+    xs[0] = 0;
     for (int k = 1; k < 7; k++) xs[k] = (uint16_t)c16(C, 0x18 + 14 * g + 2 * k);
-    return itp(forl, xs, mw, 7, 1, 0);
+    xs[6] = (uint16_t)(p6 * 19u / 20u);
+    if (ref >= 16u && p6) forl = forl * p6 / ref;
+    v = itp(forl, xs, mw, 7, 1, 0);
+    return v > 17293u ? 17293u : v;
 }
 static unsigned po_disp_mw(unsigned forl, int g, uint32_t hz) { unsigned mw = po_mw(forl, g); if (!X.pocorr) return mw; return (unsigned)((uint64_t)mw * po_k(hz, mw) / 1000u); }   /* 20261221: the meter's Po (po_k above; v98: the factor depends on the raw power too) */
 static unsigned rho10(unsigned f, unsigned r, int g)
@@ -2799,6 +2817,7 @@ int tx_console(const char *arg, char *o, int cap)
             if (n < cap) n += snprintf_(o + n, cap - n, "%s%s, FIDV / DIDV %u / %u%s, ICCV %u, AM ratio %u\n", dn[g] > 12 ? " .." : "", cal_drive_default(g) ? " (ROM default: never aligned)" : " (aligned)",
                                         c[0x124 + g], c[0x129 + g], cal_bias_default(g) ? " (ROM default: never aligned)" : " (aligned)", c[0x12E + g], c[0x135 + g]);
         }
+        for (int k = 0; k < 20 && n < cap; k++) n += snprintf_(o + n, cap - n, "%s %u%s", !k ? "tx: Po balance (FORL at 100 %): HF" : k == 10 ? ", 50M" : k == 13 ? ", 144M" : k == 16 ? ", 430M" : "", c16(c, 0x152 + 2 * k), k == 19 ? "\n" : "");   /* 20261228 (issues 16 / 5): the Po meter divides by it */
         if (n < cap) n += snprintf_(o + n, cap - n, "tx: 4 m (60..74.8 MHz) uses FIDV / DIDV %u / %u (%s), Po / curve / drive of group %d%s, DRIV + %u (`tx bias4m`, `tx tbl4m`, `tx drv4m`)",
                                     bias4m_val(0x124), bias4m_val(0x129), bias4m_on() ? "group 1's: group 2's never aligned" : "group 2's",
                                     tbl4m_on() ? 1 : 2, tbl4m_on() ? " (group 2's never aligned)" : "", drv4m_fix);

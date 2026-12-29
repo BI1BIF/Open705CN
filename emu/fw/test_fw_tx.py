@@ -3003,10 +3003,10 @@ def t_4m_tables():
 
 
 # ------------------------------------------------------------------ 20261221: PA protection, the IF notch 37-50 MHz, Po per band row, bias
-def con_session():
+def con_session(cal=None):
     """a session with the console connected and the receiver running (as t_4m_drive)"""
     import test_fw_console as C
-    s, p = session()
+    s, p = session(cal=cal)
     t_end = s.m.t() + 60.0
     s.m.run(until=lambda: "rx: on " in s.ram_log() or s.m.t() > t_end, chunk=20000, max_seconds=1200); s.run_for(1.0)
     C.connect(s)
@@ -3249,6 +3249,46 @@ def t_po_corr_off():
     ok(not s.m.violations, "violations %s" % s.m.violations[:3], bad)
     return bad
 
+
+
+def stock_po_mw(cal, g, forl, ref):
+    """ICOM's Po (decompiled stock FUN_200b54xx, part_010.c ~5530): FORL x point 6 / ref(f) (the power-balance FORL at 100 % of the
+    frequency), then interpolated over the group's points 0, 0.1, 0.5, 1, 2.5, 5, 10 W with point 6 taken as point 6 x 19 / 20"""
+    pts = [0] + [cal[0x18 + 14 * g + 2 * k] | cal[0x19 + 14 * g + 2 * k] << 8 for k in range(1, 7)]
+    p6 = pts[6]; x = forl * p6 // ref if ref else forl
+    xs = pts[:]; xs[6] = p6 * 19 // 20; ys = [0, 100, 500, 1000, 2500, 5000, 10000]
+    i = 0
+    while i < 7 and x >= xs[i]: i += 1
+    i = 6 if i == 7 else max(i, 1)
+    return ys[i - 1] + (ys[i] - ys[i - 1]) * (x - xs[i - 1]) // (xs[i] - xs[i - 1])
+
+
+@test
+def t_po_balance():
+    """20261228 (issues 16 / 5; owner's radio: FORL ~0.75 x the Po points at the real 10 W on every band): ICOM's Po meter divides FORL by the
+    POWER BALANCE value of the frequency (u16 FORL at 100 % from SM p.24 steps 13-22: HF cal +0x152 + 2 x sub-band (the sub-bands of the
+    +0x13E balance bytes), 50M +0x166 x3, 144M +0x16C x3, 430M +0x172 x4 over the +0x148.. frequency axes; 70M none) times point 6, and
+    takes point 6 as x19/20 (decompiled stock, `part_010.c` ~5530). A block whose 12-15 MHz balance value is 3/4 of point 6: 14.2 MHz TUNE
+    shows the stock Po of its FORL (x 4/3), 7.1 MHz (balance = point 6) the stock Po without the factor; `tx cal` lists the balance values"""
+    import re
+    cal = bytearray(eur_cal()); g0p6 = cal[0x24] | cal[0x25] << 8
+    ref = g0p6 * 3 // 4; cal[0x15C] = ref & 0xFF; cal[0x15D] = ref >> 8          # sub-band 5 (12..15 MHz)
+    s, p, C = con_session(cal=bytes(cal)); bad = []
+    t = C.cmd(s, "tx cal")
+    ok("balance" in t and (" %d " % ref) in t, "tx cal: no balance values / %d missing: %r" % (ref, [l for l in t.splitlines() if "balance" in l]), bad)
+    C.cmd(s, "tx enable on")
+    for hz, r in ((14200000, ref), (7100000, g0p6)):
+        con_tune(s, p, C, hz, secs=3, pct=100, settle=0.8)
+        st = C.cmd(s, "tx status")
+        m = re.search(r"tx: Po (\d+)\.(\d) W .*\(FORL (\d+) ", st)
+        ok(m, "%d Hz: status %r" % (hz, st[:300]), bad)
+        if m:
+            shown = int(m.group(1)) * 10 + int(m.group(2)); forl = int(m.group(3)); want = stock_po_mw(cal, 0, forl, r) // 100
+            ok(forl > 20 and abs(shown - want) <= 1, "%d Hz: Po %d (0.1 W) for FORL %d, stock %d" % (hz, shown, forl, want), bad)
+            print("po_balance %d Hz FORL %d Po %d stock %d" % (hz, forl, shown, want))
+        con_off_wait(s, C)
+    ok(not s.m.violations, "violations %s" % s.m.violations[:3], bad)
+    return bad
 
 @test
 def t_idle_bias():
