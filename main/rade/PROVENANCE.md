@@ -64,3 +64,13 @@ names `radedecv2_arrays`, `radesync_arrays`, `radeencv2_arrays` are defined to `
 
 radedec_v2.bin and radeenc_v2.bin are data entries RADEDEC / RADEENC of the module directory (tools/mkmod.py payload NAME=file);
 module RADE checks the SHA-256 of what it copies against the values compiled into it (tools/mkmod.py sha-h from the same files).
+
+### rade_c 5f4b682 (20261229, GitHub issue #6, docs/FREEDV_RADE.md section 15)
+
+| What | Where from | Licence |
+|---|---|---|
+| `rade_c/src/rade_bpf.c/.h` (the block band-pass), `rade_core.h`, `rade_v2_core.h`, `rade_constants.h`, `rade_v2_constants.h`, `rade_dec_data.h`, `rade_dec_v2_data.h`, `rade_enc_data.h`, `rade_enc_v2_data.h`, `rade_sync_data.h` (licence comments, the alignment include), `rade_weight_align.h` (new) | rade_c commit `5f4b682` (2026-12-28, "Merge pull request #48"), copied 2026-12-29 unchanged; every other vendored rade_c file is the same in 9d7a950 and 5f4b682 | BSD-2-Clause (`rade_weight_align.h`: Copyright (c) 2026 The FreeDV Project) |
+| `port/rade_bpf_neon.c` | open705: rade_c 5f4b682's `rade_bpf_process` with the FIR loop in NEON intrinsics; upstream's own is compiled beside it as `rade_bpf_process_c` (rade.mk: `-Drade_bpf_process=rade_bpf_process_c` for that one file) and module RADEB checks the two bit for bit | GPL-3.0-or-later (derived from BSD-2-Clause code, its notice: rade_c/LICENSE) |
+
+The weights are unchanged by 5f4b682 (only the arrays' alignment attribute and a comment differ in the model data files), so
+`weights/*.bin` and `gen/*_shapes.c` stay as made from 9d7a950.

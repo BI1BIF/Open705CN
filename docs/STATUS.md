@@ -1,5 +1,26 @@
 > **2026-12-17 restructure:** the sources moved into one directory per chip; paths in the history below are the old ones. Old -> new: `boot/` -> `main/bootloader/start/`, `svc/` -> `main/bootloader/core/`, `fw/` -> `main/firmware/`, `diag/` -> `main/diag/`, `inst/` -> `main/installer/`, `drv/` -> `main/drivers/`, `digi/` -> `main/digi/`, `probes/` -> `main/probes/`, `fonts/` -> `main/fonts/`, `subcpu/` -> `sub/`, `ifdsp/` -> `dsp/`, root scripts (`build*.sh`, `test_all.sh`, `run_tests.sh`, `run_qemu.sh`, `dk.sh`) -> `scripts/`; `fpga/`, `emu/`, `tools/` stay.
 
+# fw 20261229v05: RADE V2 - rade_c 5f4b682 and a NEON band-pass (issue #6, 2026-12-29; on top of 20261229v04)
+
+- Radio, `fdv bench rade 200` on 20261229v04 vs the same source on this one (branch issue6, built as 20261229v12): the V2 band-pass
+  ~167 000 -> 73 958 cycles a symbol (~2.2 -> 0.9 % of the CPU); V2 RX in sync with the mini-FARGAN 66.2 -> 65.0 %, searching
+  6.3 -> 5.0 %, V2 TX 23.9 -> 22.6 %. The NEON filter matches rade_c bit for bit on the radio (1 490 samples). The emulator's
+  -5 % came from it overrating the C filter (511 769 cycles there).
+
+- Issue #6, tmiw 2026-12-29: can the optimisations and fixes that went into rade_c main and ezDV PR #62 on 2026-12-28 bring the CPU
+  use down further? Upstream since the vendored 9d7a950: the dot-product loop and `opus_select_arch` (already in 9d7a950), the block
+  band-pass (PR #46), 64-byte weight alignment (PR #47; ours already aligned), licence comments (PR #48). docs/FREEDV_RADE.md section 15.
+- The vendored rade_c is 5f4b682 (unchanged files + rade_weight_align.h). Upstream's block filter as C is no faster on the A9 (GCC does
+  not vectorise float for ARMv7 NEON under the firmware's flags; ezDV saw the same on the ESP32-S3), so main/rade/port/rade_bpf_neon.c
+  runs its FIR loop in NEON intrinsics; upstream's C is compiled beside it as rade_bpf_process_c, and module RADEB checks the two bit for
+  bit at set-up (1 490 samples, blocks 1 .. 300, in place). Modules RADE "rade_c-5f4b682-v2m2", RADEB "rade_c-5f4b682-b3" (+ item
+  "RADE V2 band-pass, 20 ms symbol"); the resident image is unchanged.
+- Emulator `fdv bench rade 3`: the V2 band-pass 511 769 -> 120 462 cycles a symbol (6.6 -> 1.6 % of the CPU, once in RX and once in TX);
+  V2 RX in sync with the mini-FARGAN 64.3 -> 59.2 %, searching 13.1 -> 7.9 %, V2 TX 34.9 -> 29.8 %. fw-fdv rx_radev2: longest work call
+  22.9 -> 20.8 ms, RX heap 2 026 720 of 2 038 720 bytes (+3.9 KB filter scratch); tx_radev2 still bit for bit the reference harness.
+- Tests: fw-fdv bench_rade (RED on 20261229v10: no NEON check, band-pass 511 769 cycles; GREEN on v11). Radio: above; its
+  `fdv bench rade 200` (FREEDV_RADE.md section 13) gives the real gain. Reply draft for the issue: out/issue6_reply.md (not posted).
+
 # fw 20261229v04: full power within ~12 ms of the key - POCV and ICCV held in receive (2026-12-29)
 
 - Cause of the ~1.2 s rise (SM p.86): the APC gain bus (C1008 2.2 uF -> IC1001 -> Q1001 -> ALCV) is pulled up only by R1009 4.7 M

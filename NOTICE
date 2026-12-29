@@ -62,7 +62,9 @@ Third-party code in this repository, under its own licence:
                                  sinf, cosf, exp10f, log10f, atan2f, atanf, acosf from the GNU C Library 2.36
                                  (sysdeps/ieee754/flt-32) - LGPL-2.1-or-later (main/codec2/port/glibc/COPYING.LIB).
 - main/rade/rade_c/
-                                 rade_c (FreeDV RADE), github.com/freedv/rade_c commit 9d7a950dd6139d3a054a57a98aa19fae52471f6c,
+                                 rade_c (FreeDV RADE), github.com/freedv/rade_c commit 9d7a950dd6139d3a054a57a98aa19fae52471f6c
+                                 (the band-pass and the headers from 5f4b682, 2026-12-28; rade_weight_align.h Copyright (c) 2026
+                                 The FreeDV Project),
                                  Copyright (c) 2026 Peter B Marks; rade_dec.c / rade_enc.c / rade_core.h Copyright (c) 2022 Amazon
                                  - BSD-2-Clause / BSD-style (main/rade/rade_c/LICENSE and the file headers). Part of it, unchanged
                                  (provenance: main/rade/PROVENANCE.md); in the firmware's module RADEB (the RADE benchmark).

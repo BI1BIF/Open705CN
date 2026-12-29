@@ -8,7 +8,8 @@ complete V2 receiver in sync takes ~57 % of the CPU by the project's 2-cycles-an
 transmitter ~35 %; the speech is somewhat below rade_c's reference decoder on clean signals and close to it once the channel
 dominates (section 11.2). RADE V2 is in the firmware as a fourth FreeDV submode (section 12, fw 20261225v43, emulator only); the
 radio's cycle counter (`fdv bench rade`, section 13) has the last word. RADE V1 stays out (its acquisition search, 664 %). The legacy
-modes stay until RADE has proven itself on the air.
+modes stay until RADE has proven itself on the air. **2026-12-29 (section 15):** rade_c 5f4b682 with the band-pass in NEON: V2 RX in
+sync ~5 points lower, V2 TX ~5 points lower (emulator).
 
 **Phase 1 (2026-12-24, sections 1-10, unchanged below):** transmit fits the CPU with room to spare; receive with Opus's FARGAN does not
 fit by the project's measuring convention, and the
@@ -441,3 +442,46 @@ remove them applies once RADE works on the air):
 > credit? (2) Is the training recipe (dataset, hyper-parameters, the adversarial stage) something you could publish, so that the
 > model can be re-trained or tuned later? We don't send an EOO frame at un-keying yet; is a receiver expected to rely on it, or is
 > the hangover the normal end of an over?
+
+## 15. rade_c 5f4b682 and ezDV PR #62's update (2026-12-29, issue #6 comment of 2026-12-29)
+
+tmiw asked whether the optimisations and fixes that went into rade_c main and into ezDV PR #62 on 2026-12-28 bring the CPU use down
+further. What changed upstream since the vendored rade_c 9d7a950, and what it does here:
+
+| Upstream change | In open705 before | Effect on the A9 |
+|---|---|---|
+| rade_c 7589f38 (PR #43): dot products as a plain loop instead of a recursive split; `arch` from `opus_select_arch()` (ezDV 1cd5c1f takes these from 23c3746..5f4b682) | already in 9d7a950 | none new |
+| rade_c c90d36a (PR #44): config.h unconditionally, float copies kept in the model files | already in 9d7a950; open705's weight blobs are made from the floats' int8 copies with Opus's export rules (section 12) | none |
+| rade_c 44567a3 + 049572e (PR #46): the band-pass filters in blocks of 128 over a contiguous delay line, scratch in the object (3.9 KB a filter) | the sample-at-a-time filter | **as upstream's C: none** (GCC does not vectorise float for ARMv7 NEON without -funsafe-math-optimizations; ezDV found the same on the ESP32-S3 and kept its own filter). **With the FIR loop in NEON: -76 %** (below) |
+| rade_c bfaa261 (PR #47): weight arrays aligned to 64 bytes | the weight blobs are 64-byte blocks in 64-byte aligned memory (rade_w.S, fargan_mini_blob.S, the decoder arena) | none |
+| rade_c 951a548 (PR #48): copyright / licence comment in the model files | - | provenance only |
+| ezDV-only commits (stack trims, PSRAM clock, TLV320 resampling, task priorities) | - | ESP32-specific |
+
+**What open705 does now.** The vendored rade_c is 5f4b682 (the files open705 takes, unchanged, + `rade_weight_align.h`, which the
+core headers now include). `main/rade/port/rade_bpf_neon.c` is upstream's block filter with the FIR loop in NEON intrinsics (8
+outputs at a time, every lane accumulating the taps in upstream's order, a VMUL and a VADD per tap); upstream's C function is compiled
+beside it as `rade_bpf_process_c` (rade.mk) and stays the reference. Module RADEB compares the two at set-up over 1 490 samples in
+block sizes 1 .. 300, in place as rade_tx_v2 calls it: **bit for bit** (log `band-pass: NEON = rade_c C bit for bit`). fw-fdv
+tx_radev2 still gives the reference harness's 48 000 modem samples bit for bit, rx_radev2 still syncs with envelope r 0.990.
+
+`fdv bench rade 3` in the emulator (2 cycles an instruction; before = rade_c 9d7a950, after = 5f4b682 + the NEON filter; the new item
+RADEB_BPF2 is the band-pass alone, one 160-sample symbol):
+
+| Item / chain | before | after |
+|---|---|---|
+| V2 band-pass, 20 ms symbol | 511 769 cycles (6.6 %) | **120 462 cycles (1.6 %)** |
+| V2 receiver in sync, 20 ms symbol | 3 460 234 | 3 069 429 |
+| V2 receiver searching, 20 ms symbol | 1 007 479 | 614 378 |
+| V2 transmitter, 40 ms | 2 605 055 | 1 817 786 |
+| **= V2 RX in sync, mini-FARGAN** | 64.3 % | **59.2 %** |
+| **= V2 RX searching** | 13.1 % | **7.9 %** |
+| **= V2 TX** | 34.9 % | **29.8 %** |
+
+(3 calls an item; the 57.0 % of section 11.1 is the 20-call average - the decoder runs on every other symbol, so 3 calls weigh it
+more.) In the product (fw-fdv rx_radev2): the longest receive work call 22.9 -> 20.8 ms, the average 18.3 -> 16.5 ms; the receiver's
+state grows by the filter's 3.9 KB of scratch, heap use in RX 2 022 856 -> 2 026 720 of 2 038 720 bytes.
+
+What is left in the V2 receiver, per second: the V2 decoder (3.34 M cycles a 40 ms latent, ~22 %), the mini-FARGAN (~19 %), the
+modem with the band-pass and the frame-sync net (~18 %); in the transmitter the LPCNet analysis (~18 %) and the V2 encoder (~10 %). None of the upstream
+changes touches those. Not measured on the radio yet: the radio's `fdv bench rade 200` (section 13) gives the real gain - the A9's
+NEON loads at 4-byte alignment and its in-order pipeline may cost more than the emulator's flat 2 cycles an instruction.

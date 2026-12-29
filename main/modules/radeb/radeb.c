@@ -183,6 +183,34 @@ static void acq1_step(void)
     acq->nmf = nmf;
 }
 
+/* 20261229 (issue #6): the NEON band-pass (main/rade/port/rade_bpf_neon.c) against rade_c 5f4b682's own C filter, compiled beside it
+ * as rade_bpf_process_c (main/rade/rade.mk): the same filter, the same signal, block sizes from 1 to 300 (odd, under, at and over
+ * RADE_BPF_CHUNK), the C one into a second buffer, the NEON one in place as rade_tx_v2 calls it; every output bit for bit */
+void rade_bpf_process_c(rade_bpf *bpf, RADE_COMP *y, const RADE_COMP *x, int n);
+static int bpf_check(const rade_v2_ofdm *o)
+{
+    static const short BL[] = { 1, 7, 160, 129, 300, 8, 3, 127, 128, 137, 64, 9, 255, 2, 160 };
+    enum { N = 1490 };                                  /* (= the sum of BL) */
+    float w0 = o->w[0], wN = o->w[RADE_V2_NC - 1];
+    rade_bpf *a = take(sizeof *a), *b = take(sizeof *b);
+    RADE_COMP *x = take(sizeof(RADE_COMP) * N), *y = take(sizeof(RADE_COMP) * N);
+    int off = 0;
+    if (!a || !b || !x || !y) return -1;
+    rade_bpf_init(a, RADE_BPF_NTAP, (float)RADE_FS, 1.2f * (wN - w0) * (float)RADE_FS / (2.0f * (float)M_PI),
+                  (wN + w0) * (float)RADE_FS / (2.0f * (float)M_PI) / 2.0f, 300);
+    memcpy(b, a, sizeof *a);
+    for (int i = 0; i < N; i++) { x[i].real = frnd(0.5f); x[i].imag = frnd(0.5f); }
+    for (unsigned j = 0; j < sizeof BL / sizeof BL[0]; off += BL[j++]) {
+        rade_bpf_process_c(a, y + off, x + off, BL[j]);
+        rade_bpf_process(b, x + off, x + off, BL[j]);
+    }
+    for (int i = 0; i < N; i++)
+        if (memcmp(&x[i], &y[i], sizeof x[i])) { o705_api->log("fdv bench: band-pass: NEON differs from rade_c C at sample %d", i); return -1; }
+    if (memcmp(&a->phase, &b->phase, sizeof a->phase) || memcmp(a->mem_re, b->mem_re, sizeof a->mem_re) || memcmp(a->mem_im, b->mem_im, sizeof a->mem_im)) return -1;
+    o705_api->log("fdv bench: band-pass: NEON = rade_c C bit for bit, %d samples", N);
+    return 0;
+}
+
 __attribute__((naked, noinline)) static void on_stack(void *top, void (*fn)(void));
 static int O_item, O_int8, O_rc;
 static uint32_t O_need;
@@ -291,6 +319,7 @@ static int open_body(int item, int int8, uint32_t *need)
         rade_bpf_init(bpf, RADE_BPF_NTAP, (float)RADE_FS, 1.2f * (wN - w0) * (float)RADE_FS / (2.0f * (float)M_PI),
                       (wN + w0) * (float)RADE_FS / (2.0f * (float)M_PI) / 2.0f, RADE_V2_SYM_LEN + RADE_BPF_NTAP);
         for (int i = 0; i < RADE_V2_SYM_LEN; i++) { U->b2.in[i].real = frnd(0.5f); U->b2.in[i].imag = frnd(0.5f); }
+        if (bpf_check(o)) return -2;
         w = (const WeightArray *)1;
         break; }
     default: return -2;
@@ -430,4 +459,4 @@ static int ready(void)
 
 static const struct radeb_exports X = { RADEB_EXPORTS_VER, name, rate_milli, open_item, step, check, stack_used, nitems, chain, ready };
 static int init(const struct o705_modapi *api) { o705_api = api; return 0; }
-O705_MODULE("RADEB", "rade_c-9d7a950-b2", init, 0, &X, RADEB_EXPORTS_VER, 0, O705_MOD_F_FPU);
+O705_MODULE("RADEB", "rade_c-5f4b682-b3", init, 0, &X, RADEB_EXPORTS_VER, 0, O705_MOD_F_FPU);
