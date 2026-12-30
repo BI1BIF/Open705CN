@@ -18,6 +18,8 @@ struct api_port { struct o705_ring *cmd, *ev; uint32_t seq; };
 extern struct api_port api_app;                 /* the application's pair */
 extern struct api_port api_aux;                 /* a second local client (emulator tests; same rules, ACKs only, no broadcast events) */
 extern struct o705_ring *const api_scope_ring;  /* the scope stream (producer: RT-core, consumer: application) */
+void api_iq_set(int on);
+void api_iq_flush(void);
 void api_rings_init(void);                      /* RT-core, once at start: both pairs and the stream rings empty, magic set */
 
 /* application side */
@@ -26,6 +28,11 @@ int      api_event(void *buf, int cap);                            /* next ACK /
 int      api_stream_get(int ring_id, void *buf, int cap);          /* next record of a stream ring: its length, 0 = none */
 uint32_t api_time_ms(void);                                        /* the RT-core's millisecond clock */
 void     api_sample(void);                                         /* let the RT-core sample its inputs (cheap; any time) */
+#if BI_OWNER
+/* Optional, validated read-only J140 artwork. Palette followed by 55x55 indices. */
+const uint32_t *api_dprs_image(unsigned id);
+int api_ambient(void);        /* main loop only, 10-bit PHOTOL reading, <0 on timeout */
+#endif
 uint16_t *api_lcd_back(void);                                      /* the application's back buffer (O705_LCD_W x O705_LCD_H RGB565) */
 
 /* RT-core side of the 0.3 additions */
@@ -34,6 +41,7 @@ extern void (*api_sample_hook)(void);           /* set by the RT-core: its encod
 
 /* M3 (docs/M3_PLAN.md WP0): the IQ stream ring (o705api.h struct o705_iqring at O705_IQ_AREA) and UTC */
 struct o705_iqring *api_iq_ring(void);          /* application: read head_set / data, write tail_set only */
+int  api_hf45_view(uint8_t *levels, uint32_t *stamp); /* Read paired HF indications, request async refresh. */
 int  api_utc_get(struct o705_utc *u);           /* the current UTC: 1 = known (u filled, source != NONE), 0 = unknown (u zeroed) */
 uint32_t api_cycles(void);                      /* 20261219: the CPU cycle counter (384 MHz, wraps), for profiling only (app/view.c); = ccnt_read in start.S */
 uint32_t api_time_us(void);                     /* M3: the RT-core's free-running microseconds (wraps at 2^32; digi_set_clock) */
@@ -47,6 +55,10 @@ extern volatile struct api_utc_base api_utc_base;
  * between calls. */
 int api_file_read(const char *path, uint32_t off, void *buf, uint32_t n);
 int api_file_size(const char *path);
+/* Live only while the SSTV receiver owns its arena. Legacy album
+ * requests hold a copy in its unused tail. Stop/fault invalidates it. */
+extern uint32_t api_album_epoch;
+extern int api_album_status; /* 0 idle, -1 pending, -2 failed, -3 full, >0 slot */
 extern int (*api_file_hook)(const char *path, uint32_t off, void *buf, uint32_t n, uint32_t *size);   /* set by the RT-core */
 
 /* 20261219 (docs/DATV_VIDEO.md): DATV receive with pictures - direct calls into rtcore/datv.c + rtcore/vplay.c (main loop only) */

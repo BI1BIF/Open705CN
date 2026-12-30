@@ -1,0 +1,21 @@
+# Open705CN MINT - receiver, settings and scope
+bg     #030C10
+text   #F5FAFB
+dim    #BDCFD3
+line   #183131
+accent #6AFFD2
+cyan   #8CFFE0
+key    #132530
+keyb   #415663
+scope  #030C10
+wf     #00042A
+hz     #F6FAFC
+barbg  #31444E
+fill   #00372F
+shade  #005043
+sel    #144859
+wfhi   #FFEA46
+keyon  #071417
+cur    #FFD952
+txwarn #FF6430
+txoff  #8397A3

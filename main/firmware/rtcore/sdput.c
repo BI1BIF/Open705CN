@@ -201,6 +201,11 @@ int sdput_console(const char *a, int usb, char *o, int cap)
         snprintf_(o + n, cap - n, "OK");
         return 0;
     }
+    extern int ota_busy(void);
+    if ((streq(cmd,"del") || streq(cmd,"put2") || streq(cmd,"put")) && ota_busy()) {
+        snprintf_(o,cap,"ERR update busy");
+        return 0;
+    }
     if (streq(cmd, "del")) {
         arg(&a, p, sizeof p); fix(p);
         if (P.on) { snprintf_(o, cap, "ERR a put is running"); return 0; }

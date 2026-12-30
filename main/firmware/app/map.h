@@ -5,6 +5,20 @@
 int memcmp(const void *a, const void *b, __SIZE_TYPE__ n);
 struct map_pack { uint8_t ok, tried, zmin, zmax; uint32_t n, idx; uint16_t pal[16]; };
 extern struct map_pack map_pk;
+extern int map_coverage;
+int map_refresh(void);
+int map_caption(int x,int y,uint32_t u,uint32_t v);
+const char *aprs_my_symbol(void);
+int map_705_centre(uint32_t *u,uint32_t *v);
+int map_705_zoom(int z,int dir);
+void aprsv_open(int panel);
+int aprsv_back(void);
+extern int aprsv_notice;
+int aprsv_notice_draw(uint32_t now,int busy);
+void aprsv_notice_receive(int station,int personal);
+extern char aprs_reply_body[61];
+void aprs_reply_edit(void);
+int aprs_map_course(void), aprs_mode_select(int mode), aprs_auto_toggle(void);
 extern uint32_t map_reads, map_decodes, map_misses, map_errors;
 int  map_open(void);                        /* \OPEN705\MAPS\MAP.PAK: 0 = a pack */
 const uint8_t *map_tile(int z, uint32_t x, uint32_t y);

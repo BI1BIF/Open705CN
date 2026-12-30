@@ -118,11 +118,10 @@ static void on_fail(const char *e, const char *f, int l)
 
 static void stream_open(void)
 {
-    struct o705_stream_open o = { O705_STREAM_IQ, O705_RING_IQ, O705_IQ_FMT_MODE2, 0, O705_IQ_RATE };
-    api_cmd(O705_MSG_STREAM_OPEN, &o, sizeof o);
+    api_iq_set(1);
     F.open_ms = api_time_ms();
 }
-static void stream_close(void) { struct o705_set_u8 s = { O705_RING_IQ, { 0, 0, 0 } }; api_cmd(O705_MSG_STREAM_CLOSE, &s, sizeof s); }
+static void stream_close(void) { api_iq_set(0); }
 
 static int eng_open(void)                               /* the arena -> work block + heap -> the engine; 0 or < 0 */
 {

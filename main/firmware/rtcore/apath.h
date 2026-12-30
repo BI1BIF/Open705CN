@@ -29,6 +29,9 @@ int  apath_mic_inject(const int16_t *s, int n);   /* 20261220 (tests / bench): s
 int  apath_mic_room(void);
 int  apath_mic_ok(void);
 int  apath_rx_play(const int16_t *s, int n, int rate);
+#if BI_OWNER_BENCH
+int  apath_tv_play(const int16_t *s, int n); /* simultaneous TV PCM only, 12 kHz */
+#endif
 void apath_rx_mute(int on);
 
 /* stub only (rtcore/apath_stub.c; emu/fw/test_fw_fdv.py): every ring is power-of-two samples, head / tail count samples for ever */

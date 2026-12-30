@@ -27,6 +27,10 @@
 #include "api.h"
 #include "i2c.h"
 #include "timesrc.h"
+#if BI_OWNER_BENCH
+#include "tx.h"
+#include "ota.h"
+#endif
 
 #define RTC_ADDR   0x32u
 #define UNIX_2000  946684800u
@@ -41,6 +45,10 @@ static struct {
     uint8_t seeding, seeded, have_first, sec0, fail_said;
     uint32_t t_seed0, t_last_read, t_edge, t_1hz, reads, fails, seeds, rtc_unix;
     int last_err;
+#if BI_OWNER_BENCH
+    uint32_t retry_at;
+    uint8_t retry_count, retry_pending;
+#endif
 } U;
 
 /* per source: the last offer */
@@ -159,7 +167,11 @@ int utc_offer(int src, uint32_t unix_s, uint16_t ms, uint32_t at_ms, int quality
     return 1;
 }
 
-void utc_init(void) { api_utc_base.source = O705_UTC_NONE; memset(&U, 0, sizeof U); memset(S, 0, sizeof S); }
+void utc_init(void) { api_utc_base.source = O705_UTC_NONE; memset(&U, 0, sizeof U); memset(S, 0, sizeof S);
+#if BI_OWNER_BENCH
+    U.off_min=480; /* local RTC assumed UTC+8 until BITZO is loaded */
+#endif
+}
 int utc_set(const struct o705_time *t)
 {
     uint8_t q;
@@ -179,7 +191,13 @@ int utc_offer_msg(const struct o705_time_offer *o)  /* TIME_OFFER (rtcore.c) */
     utc_offer(o->source, o->unix_s, o->ms, o->at_ms, o->quality, "long wave");
     return O705_OK;
 }
-static void seed_start(void) { U.seeding = 1; U.have_first = 0; U.t_seed0 = U.t_last_read = ms_now(); }
+static void seed_start(void)
+{
+    U.seeding = 1; U.have_first = 0; U.t_seed0 = U.t_last_read = ms_now();
+#if BI_OWNER_BENCH
+    U.retry_pending = 0;
+#endif
+}
 static void seed_poll(uint32_t now)
 {
     uint32_t e, prev = U.t_last_read; int r;
@@ -193,7 +211,23 @@ static void seed_poll(uint32_t now)
     if (!U.have_first) { U.have_first = 1; U.sec0 = (uint8_t)(e % 60u); U.rtc_unix = e; U.t_seed0 = now; return; }   /* (timed from the first read) */
     if ((uint8_t)(e % 60u) != U.sec0 && now - prev > 3u * SEED_STEP) U.sec0 = (uint8_t)(e % 60u);   /* (the main loop was away: edge not seen closely, wait for the next) */
     if ((uint8_t)(e % 60u) == U.sec0) {
-        if (now - U.t_seed0 > SEED_MAX) { U.seeding = 0; log_printf("utc: the RTC's seconds did not change in %u ms: not used", SEED_MAX); }
+        if (now - U.t_seed0 > SEED_MAX) {
+            U.seeding = 0;
+#if BI_OWNER_BENCH
+            /* A busy first display or SD read can straddle several valid
+             * ticks. Never take a late reading as .000. Retry twice, only
+             * with evidence of a running clock and no better time source. */
+            if (e>U.rtc_unix && e-U.rtc_unix<=5u && U.retry_count<2 &&
+                    !U.seeds && api_utc_base.source==O705_UTC_NONE) {
+                U.retry_at=now+(U.retry_count?10000u:2000u);
+                U.retry_count++;
+                U.retry_pending=1;
+                log_printf("utc: missed RTC edge, retry %u", (unsigned)U.retry_count);
+            } else log_printf("utc: no precise RTC edge in %u ms: not used", SEED_MAX);
+#else
+            log_printf("utc: the RTC's seconds did not change in %u ms: not used", SEED_MAX);
+#endif
+        }
         return;
     }
     /* the edge: between the previous read and this one; this read is the later bound (taken as .000) */
@@ -206,10 +240,21 @@ static void seed_poll(uint32_t now)
 void utc_poll(void)
 {
     uint32_t now = ms_now();
-    if (!boot_confirmed()) return;                  /* (no RIIC access before confirm) */
+    if (!boot_services_ready()) return;                  /* (no RIIC access before confirm) */
+#if BI_OWNER_BENCH
+    if (U.retry_pending && api_utc_base.source!=O705_UTC_NONE) U.retry_pending=0;
+    if (U.retry_pending && (int32_t)(now-U.retry_at)>=0 && !tx_rx_busy() && !ota_busy()) seed_start();
+    if (U.seeding && !tx_rx_busy() && !ota_busy()) { seed_poll(now); return; }
+    /* Rate-limit a failed hourly recheck as well. The old base remains
+     * valid during a failed recheck. Do not stall a higher-quality source. */
+    if (!U.seeding && !U.seeds && !U.fail_said && !U.t_seed0) seed_start();
+    else if (!U.seeding && U.seeded && api_utc_base.source == O705_UTC_RTC &&
+             now - U.t_edge >= RESEED_MS && now - U.t_seed0 >= RESEED_MS) seed_start();
+#else
     if (U.seeding) { seed_poll(now); return; }
     if (!U.seeds && !U.fail_said && !U.t_seed0) seed_start();
     else if (U.seeded && api_utc_base.source == O705_UTC_RTC && now - U.t_edge >= RESEED_MS) seed_start();
+#endif
     if (now - U.t_1hz >= 1000u && api_utc_base.source != O705_UTC_NONE) {   /* 1 Hz: the base moved to now */
         uint32_t el = now - api_utc_base.at_ms, tot = api_utc_base.ms + el;
         U.t_1hz = now;
@@ -359,7 +404,7 @@ int utc_console(const char *args, char *o, int cap)
         if (*a && utc_setting(kv, 1, 0, 0) != 1) return snprintf_(o, cap, "utc: usage: utc off <minutes the RTC is ahead of UTC, -1440..1440>");
     } else if (!strcmp(args, "rtc")) {
         if (api_utc_base.source == O705_UTC_MANUAL || api_utc_base.source == O705_UTC_DECODES) api_utc_base.source = O705_UTC_NONE;
-        if (boot_confirmed()) { U.fail_said = 0; seed_start(); }
+        if (boot_services_ready()) { U.fail_said = 0; seed_start(); }
     } else if (!strncmp(args, "set ", 4)) {
         uint32_t v; struct o705_time t = { 0, 0, O705_UTC_MANUAL, 0 };
         if (parse_u32(args + 4, &v) || v < UNIX_2000) return snprintf_(o, cap, "utc: usage: utc set <unix seconds>");

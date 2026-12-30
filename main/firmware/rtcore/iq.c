@@ -294,6 +294,26 @@ int iq_open(const struct o705_stream_open *o)
     return O705_OK;
 }
 int iq_is_open(void) { return Q.want; }
+#if BI_OWNER_BENCH
+/* Completed prefix of an in-progress, uncached mode 2 set. Never publish
+ * it to another consumer. Require two consistent bank samples and the
+ * DMA destination address as well as the transfer count. Stay 32 words
+ * behind the lower watermark. Any doubt keeps the old full-set path. */
+uint32_t voice_iq_prefix(uint32_t set)
+{
+    if(!Q.run || Q.paused || !Q.want || iq_mode!=2 || src_sel || Q.g!=set || tx_rx_busy())return 0;
+    uint32_t bits=ST_EN|ST_ER|ST_SR;
+    uint32_t want=ST_EN|(((set-Q.g_arm)&1u)?ST_SR:0);
+    if((CHSTAT&bits)!=want)return 0;
+    uint32_t left=REG32(CHB+0x20u);
+    uint32_t pos=REG32(CHB+0x1cu)-slot(set);
+    if((CHSTAT&bits)!=want || left>SET_BYTES || pos>SET_BYTES || ((left|pos)&3u))return 0;
+    uint32_t done=SET_BYTES-left;
+    if(pos<done)done=pos;
+    __asm__ volatile("dmb sy" ::: "memory");
+    return done>=128u ? ((done-128u)/(960u*4u))*960u : 0;
+}
+#endif
 int iq_hw_running(void) { return Q.run; }      /* (20261219v12, txa.c: the receive playback shares the SSIF0 pins / clock with this DMA) */
 int iq_close(void)
 {

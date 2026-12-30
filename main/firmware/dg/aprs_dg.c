@@ -12,6 +12,9 @@
 #include "dg.h"
 #include "dg_priv.h"
 #include "aprs.h"
+#if BI_OWNER_BENCH
+#include "owner_voice.h"
+#endif
 #include "dstar.h"
 #include "api.h"
 #include "o705api.h"
@@ -24,6 +27,9 @@ struct aprs_work {
     struct dstar_rx ds;
 };
 #define NQ 8u
+#if BI_OWNER_BENCH
+static uint32_t early_set, early_pos, early_lost;
+#endif
 static struct {
     uint8_t on, dstar, faulted;
     uint32_t epoch, sets, lost, last_set_ms, open_ms, opens, step_us_max;
@@ -53,8 +59,7 @@ int aprs_rx_take(struct aprs_heard *h)
 }
 static void stream_open(void)
 {
-    struct o705_stream_open o = { O705_STREAM_IQ, O705_RING_IQ, O705_IQ_FMT_MODE2, 0, O705_IQ_RATE };
-    api_cmd(O705_MSG_STREAM_OPEN, &o, sizeof o);
+    api_iq_set(1);
     R.open_ms = api_time_ms(); R.opens++;
 }
 static void dec_init(void)
@@ -75,6 +80,9 @@ int aprs_rx_start(int dstar)
     memset(R.w, 0, sizeof *R.w);
     dec_init();
     R.on = 1; R.sets = R.lost = 0;
+#if BI_OWNER_BENCH
+    early_pos=0;
+#endif
     R.epoch = api_iq_ring()->epoch;
     api_iq_ring()->tail_set = api_iq_ring()->head_set;
     R.last_set_ms = api_time_ms();
@@ -86,13 +94,16 @@ void aprs_rx_stop(void)
 {
     if (!R.on) return;
     R.on = 0;
-    { struct o705_set_u8 s = { O705_RING_IQ, { 0, 0, 0 } }; api_cmd(O705_MSG_STREAM_CLOSE, &s, sizeof s); }
+    { api_iq_set(0); }
     log_printf("aprs: receiver off: %u sets, %u frames, %u FCS errors", R.sets, R.w ? R.w->afsk.frames : 0u, R.w ? R.w->afsk.crc_bad : 0u);
 }
 void aprs_rx_fault(void) { if (R.on) { R.on = 0; R.faulted = 1; } }
 void aprs_rx_feed_iq(const int32_t *iq, int n)
 {
     if (!R.on || !R.w) return;
+#if BI_OWNER_BENCH
+    if (ov_iq(iq,n)) return;
+#endif
     afsk_rx_iq(&R.w->afsk, iq, n);
     if (R.dstar) dstar_rx_iq(&R.w->ds, iq, n);
 }
@@ -108,6 +119,11 @@ static void pump_set(const uint32_t *w, uint32_t nw)
         if (!used && !o.nframes) break;
     }
 }
+#if BI_OWNER_BENCH
+extern uint32_t voice_iq_prefix(uint32_t);
+
+uint32_t voice_early_chunks, voice_early_ms;
+#endif
 void aprs_rx_poll(void)
 {
     struct o705_iqring *r = api_iq_ring();
@@ -115,14 +131,38 @@ void aprs_rx_poll(void)
     if (!R.on) return;
     t0 = api_time_us();
     if (r->magic != O705_IQ_MAGIC || r->set_words != O705_IQ_SET_WORDS) return;
+#if BI_OWNER_BENCH
+    if (r->epoch!=R.epoch || early_set!=r->tail_set ||
+        (early_lost!=r->lost_sets && early_set==r->head_set))early_pos=0;
+    if (ov_status.mode && r->head_set==r->tail_set && r->epoch==R.epoch) {
+        uint32_t t=r->tail_set, end=voice_iq_prefix(t);
+        if(end>early_pos && end<O705_IQ_SET_WORDS) {
+            early_lost=r->lost_sets;early_set=t;
+            pump_set(O705_IQ_DATA(r,t)+early_pos,end-early_pos);
+            early_pos=end;voice_early_chunks++;voice_early_ms=now;
+            R.last_set_ms=now;
+        }
+    }
+#endif
     if (r->epoch != R.epoch) { R.epoch = r->epoch; digi_dfr_init(&R.w->dfr, 0); }
     while (r->head_set != r->tail_set && n < DG_SETS_PASS) {
         uint32_t t = r->tail_set;
         if (r->head_set - t > O705_IQ_SETS) { r->tail_set = r->head_set - O705_IQ_SETS; continue; }
+#if BI_OWNER_BENCH
+        uint32_t skip=early_set==t?early_pos:0;
+        early_pos=0;
+        pump_set(O705_IQ_DATA(r,t)+skip,O705_IQ_SET_WORDS-skip);
+#else
         pump_set(O705_IQ_DATA(r, t), O705_IQ_SET_WORDS);
+#endif
         if (r->tail_set != t) continue;
         r->tail_set = t + 1u;
         R.sets++; n++; R.last_set_ms = now;
+#if BI_OWNER_BENCH
+        /* Return between DMA sets. Do not hold the whole main loop
+         * while catching up on several successive voice bursts. */
+        if (ov_status.mode || api_time_us()-t0>=8000u) break;
+#endif
     }
     if (!n && now - R.last_set_ms > 1000u && now - R.open_ms > 3000u) stream_open();     /* (RX restarted, the stream refused ...) */
     t0 = api_time_us() - t0;

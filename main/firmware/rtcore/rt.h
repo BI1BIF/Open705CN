@@ -32,14 +32,34 @@ int  log_printf(const char *fmt, ...);
 
 /* ---- boot.c: bootloader service block + confirm() ---- */
 extern uint32_t boot_r1;
-extern int bl_confirm_result;               /* -100 = not called (yet / no block), else confirm()'s return */
+extern int bl_confirm_result;               /* -100 = waiting, -101 = RX allowed but unconfirmed */
+enum boot_path { BOOT_UNKNOWN, BOOT_DUAL, BOOT_LEGACY_RIG };
+extern enum boot_path boot_path;
+int boot_app_target(char *region, char *slot, uint32_t *boot_version, char version[16]);
+#if BI_OWNER_BENCH
+int rx_stock_for_ptt(uint32_t hz);
+int rx_stock_after_ptt(int cleared);
+int owner_tx_profile(void);
+int owner_tx_switch(int on);
+#endif
+int rx_stock_ready(void);
+int mod_cache_init(void);
+extern const uint8_t *boot_cache;
+#if BI_OWNER
+extern const uint8_t *boot_bank_base;
+#else
+#define boot_bank_base boot_cache
+#endif
+int hmi_restore_b02(void);
 extern uint32_t bl_version, bl_attempt, bl_streak;
 extern char bl_text[33];
 int  boot_block_read(void);                 /* 1 = valid service block at r1 (read only, copied out) */
 extern char bl_family;                      /* 2026-12-22: the starting bootloader's ICOM family from its ID block in RAM: 'E', 'J', 0 unknown (boot.c) */
 void bl_family_read(void);
-void boot_confirm_poll(uint32_t loop_ms);   /* main loop: calls confirm() once, at loop_ms >= CONFIRM_AFTER_MS */
-int  boot_confirmed(void);                  /* 1 = confirm() was called this start */
+void boot_confirm_poll(uint32_t loop_ms);
+void boot_active_start(void);   /* start the services, then check health separately */
+int  boot_services_ready(void);             /* peripheral gate, independent of acceptance */
+int  boot_confirmed(void);                  /* callback reported success, not persistent on Boot 0.1.0 */
 
 /* ---- fault.c ---- */
 struct fw_crumb { uint32_t magic, kind, pc, lr, addr, step; };
@@ -158,6 +178,7 @@ int  vfo_dup_describe(char *o, int cap);    /* 20261225: console `vfo`, the dupl
 
 /* ---- panel.c: POWER key, panel keys, knobs, touch -> EV_KEY / EV_KNOB / EV_TOUCH (M1.5) */
 void input_init(void);
+void input_atv_rebase(void);
 void input_poll(void);
 void input_sample(void);                    /* the encoders: every pass, bg_poll, api_sample() */
 void input_dialdiv_set(int d);
@@ -197,6 +218,19 @@ int  eepcfg_active(void);                   /* 1 = the EEPROM store is in use (E
 int  eepcfg_get(struct o705_setting *s);    /* "key" -> "key=value" ("key=" when unknown): O705_OK */
 int  eepcfg_put(const char *kv, int *detail);   /* "key=value": an O705_* status */
 void eepcfg_poll(void);                     /* main loop: a commit deferred while keyed (20261216v03) */
+#if BI_OWNER
+void owner_mem_changed(void);
+int owner_mem_unpack(const uint8_t *buf,unsigned n,int apply);
+unsigned owner_mem_pack(uint8_t *buf);
+int owner_mem_available(void);
+int owner_mem_card(void);
+int owner_storage_status(int net);
+int owner_pref_get(char *kv,int cap);
+int owner_pref_put(const char *kv);
+int bi_pref_legacy(char *kv,int cap);
+int owner_capture(void);
+int owner_restored(void);
+#endif
 void eepcfg_init(void);                     /* at start: the block read (EEP_WRITE_ENABLE build) or the built-in text */
 /* 20261218v25: the operating state over power-off - the LAZY keys rstate / rstk<band> (docs/API.md 21): a change is in the RAM text
  * only; committed 60 s after the last lazy change (v85), with any normal commit, and by eepcfg_flush at power-off. 20261221v87: rstate / pmrch are
@@ -270,6 +304,10 @@ void apath_cap_reset(void);                 /* ask the IF-DSP for the paths agai
 void apath_poll(void);                      /* main loop: the receive playback's idle stop, the words after a transmission */
 void apath_key_end(void);                   /* txa.c txa_key(0): the transmission's stream stopped */
 void apath_rx_fill(uint32_t *frames, uint32_t n);   /* txa.c: n DCR_PLAY frames of the receive playback (L = sample << 16, R = 0) */
+#if BI_OWNER_BENCH
+int  ov_dmr_playback(void);
+void ov_rx_summary(uint32_t restarts, uint32_t frames);
+#endif
 int  txa_play_start(void);                  /* txa.c: SSIF0 transmit in receive for the playback (0 = running) */
 void txa_play_stop(void);
 int  txa_play_running(void);

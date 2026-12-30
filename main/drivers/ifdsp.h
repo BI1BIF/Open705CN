@@ -69,5 +69,11 @@ int  ifd_lock_watch(uint32_t hz, int muted, int held);  /* main loop / status po
 int  ifd_scope_poll(void);                  /* replies waiting read; 1 = a frame not yet taken */
 void ifd_scope_unfresh(void);               /* the frame in store is old (a new scope setting was sent) */
 uint32_t ifd_scope_count(void);
+#if BI_OWNER_BENCH
+struct ifd_scope40 { uint32_t fast, fallback, body_us, max_us, sum_us, late, lost, overwritten; };
+extern struct ifd_scope40 ifd_sc40;
+uint32_t ifd_scope_errors(void);
+int dl_scope40_word(uint32_t *w);
+#endif
 int  ifd_scope_frame(uint8_t bins[IFD_SCOPE_BINS], unsigned *span, unsigned *flags, uint32_t *frames);   /* 1 = new frame copied */
 #endif

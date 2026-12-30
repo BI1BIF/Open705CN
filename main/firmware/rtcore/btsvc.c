@@ -174,6 +174,10 @@ static struct {
     uint32_t t, t_act, t_auto, t_sco;
     uint32_t pairs, conns, drops, sco_on, sco_off;
 } H = { .want_pick = -1 };
+#if BI_OWNER
+/* Read-only routing hint for the UI's six offline gain preferences. */
+int owner_hs_linked(void) { return H.linked!=0; }
+#endif
 static const char *hs_bds(const uint8_t *b) { static char s[18]; snprintf_(s, sizeof s, "%02X:%02X:%02X:%02X:%02X:%02X", b[0], b[1], b[2], b[3], b[4], b[5]); return s; }
 static const char *hs_prof(void)            /* 20261216v07: HFP once 21 / 22 came (they exist only in HFP); our own 07's profile; else not known */
 {
@@ -482,7 +486,7 @@ static void step(void)
         }
         return;
     case S_WAIT:
-        if (boot_confirmed() && !V.t_confirm) V.t_confirm = ms_stamp_of(ms_now());
+        if (boot_services_ready() && !V.t_confirm) V.t_confirm = ms_stamp_of(ms_now());
         if (rx_running() || (V.t_confirm && ms_now() - V.t_confirm >= WAIT_NORX_MS)) { V.powerups++; go(S_POWER); }
         return;
     case S_POWER:

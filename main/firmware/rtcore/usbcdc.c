@@ -33,6 +33,9 @@ struct fn {
     uint8_t line_coding[7];
     uint32_t rx_bytes, tx_bytes, tx_drop;
 };
+#if BI_USB_ONESHOT
+volatile unsigned usb_test_disconnects;
+#endif
 static uint8_t rxq0[2048], txq0[4096], rxq1[4096], txq1[4096];
 static struct fn F[NFN] = {
     { rxq0, txq0, sizeof rxq0, sizeof txq0, 0, 0, 0, 0, 1, 2, 6, 8, 16, 1, 2, 3, 0, 0, 0, 0, 0, { 0x00, 0xC2, 0x01, 0x00, 0, 0, 8 }, 0, 0, 0 },
@@ -115,6 +118,9 @@ static void pipes_off(void)
     fifo_sel(D0FIFOSEL, FIFO_MBW32);
     fifo_sel(D1FIFOSEL, FIFO_MBW32);
     for (int p = 1; p <= 9; p++) pid_nak(PIPECTR(p));
+#if BI_USB_ONESHOT
+    usb_test_disconnects++;
+#endif
     st.configured = 0; st.dtr = 0;
     for (int f = 0; f < NFN; f++) { F[f].dtr = 0; F[f].rts = 0; F[f].rx_seen = 0; F[f].need_zlp = 0; F[f].tx_dead = 0; }
 }
@@ -200,6 +206,9 @@ static void setup_decode(void)
         case 0x22:
             if (x->dtr != (su.val & 1)) log_printf("usb: function %u DTR=%u (host %s the port)", su_fn, su.val & 1, (su.val & 1) ? "opened" : "closed");
             if (x->dtr && !(su.val & 1)) x->rx_seen = 0;   /* (v27: the port closed - a later byte opens the session again) */
+#if BI_USB_ONESHOT
+            if (!su_fn && x->dtr && !(su.val & 1)) usb_test_disconnects++;
+#endif
             x->dtr = su.val & 1; x->rts = (su.val >> 1) & 1;
             if (su_fn == 0) st.dtr = x->dtr;
             if (x->dtr) x->tx_dead = 0;
@@ -459,6 +468,9 @@ void con_detach(void)
         U16(DCPCTR) = 0;                                    /* EP0 NAK */
         U16(SYSCFG0) = U16(SYSCFG0) & (uint16_t)~0x0010u;   /* DPRPU off: the hub sees port 2 disconnect */
     }
+#if BI_USB_ONESHOT
+    usb_test_disconnects++;
+#endif
     st.pullup = 0; st.configured = 0; cfg_value = 0;
     usb_detach_t[0] = ms_now();
     delay_ms(USB_DETACH_PULLUP_MS);                         /* (feeds the watchdog) */

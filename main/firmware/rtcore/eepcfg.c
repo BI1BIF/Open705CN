@@ -71,7 +71,14 @@
 #define PAGE       O705_EEP_PAGE
 #define COPY       O705_EEP_CFG_COPY
 #define NPAGE      (COPY / PAGE)
+#if BI_OWNER
+#if EEP_WRITE_ENABLE
+#error TF profiles must never program the stock EEPROM
+#endif
+#define CFG_MAX 8192u     /* dual-slot build: RAM representation only */
+#else
 #define CFG_MAX    (COPY - sizeof(struct o705_eep_cfg_hdr))
+#endif
 #define MAX_COMMITS 32
 #define LAZY_MS    60000u                               /* 20261221v85 (owner, field use): a lazy change is committed 60 s after the LAST one
                                                          * (debounced: a dial turned on and on writes nothing until it rests 60 s); 20261218v25
@@ -95,7 +102,7 @@
 _Static_assert(S_LO == 0xF400u && S_HI == 0xFC00u && S_LO == O705_EEP_MEM_CFG && S_HI == O705_EEP_MEM_CFG + COPY, "S = memory 0xF400..0xFBFF");
 _Static_assert(DEV(O705_EEP_CFG_LO) == O705_EEP_DEV_A && DEV(O705_EEP_CFG_LO + 0x40u) == O705_EEP_DEV_B, "copy A on 0x51, copy B on 0x53");
 _Static_assert(DEV(O705_EEP_CFG_HI) == O705_EEP_DEV_B && MEM(O705_EEP_CFG_HI) == S_HI - 1u, "the block's last byte");
-_Static_assert((S_LO % PAGE) == 0 && (S_HI % PAGE) == 0 && NPAGE == 8 && CFG_MAX == 2032, "whole pages, 2032-byte payload");
+_Static_assert((S_LO % PAGE) == 0 && (S_HI % PAGE) == 0 && NPAGE == 8 && COPY-sizeof(struct o705_eep_cfg_hdr)==2032, "whole pages, 2032-byte payload");
 /* nothing of ICOM's (or the owner's TRV7 record) shares memory 0xF400..0xFBFF on 0x51 / 0x53 (mapping is monotonic per chip):
  * ICOM's other data starts at memory 0xFD80 on 0x53 and 0xFE40 on 0x51, the calibration (logical 0x3FD00..0x3FE93) at 0xFE80 */
 _Static_assert(S_HI <= 0xFD80u && MEM_EVEN(O705_EEP_STOCK_FREE_HI + 1u) >= S_HI && MEM(O705_EEP_STOCK_FREE_HI + 1u - 0x40u) >= S_HI, "S below 0xFD80: below every ICOM record on both chips");
@@ -467,7 +474,7 @@ static struct { const uint8_t *buf; uint16_t pos; uint8_t open; } W;   /* the pa
  * the stop after the 256th byte starts the write cycle; the ACK polling and the read-back are the commit's next steps */
 __attribute__((noipa)) static int eep_blk_write(uint8_t dev, uint32_t mem, const uint8_t *buf, uint32_t n)
 {
-    if ((dev != O705_EEP_DEV_A && dev != O705_EEP_DEV_B) || (mem % PAGE) || mem < S_LO || mem >= S_HI || n != PAGE || commit_token != TOKEN || W.open) {
+    if (boot_path != BOOT_LEGACY_RIG || (dev != O705_EEP_DEV_A && dev != O705_EEP_DEV_B) || (mem % PAGE) || mem < S_LO || mem >= S_HI || n != PAGE || commit_token != TOKEN || W.open) {
         eep_refused++;
         log_printf("eepcfg: REFUSED write dev %02x mem %04x n %u (only whole pages of block S on 0x51 / 0x53, inside a commit)", dev, mem, n);
         return O705_EDENIED;
@@ -845,11 +852,13 @@ static int find(const char *k, int kn)                  /* offset of the line "k
 static int line_end(int o) { while (o < len && text[o] != '\n') o++; return o; }
 static int set_line(const char *k, int kn, const char *v, int vn)     /* the line out and in again at the end; O705_ENOSPC */
 {
-    int o = find(k, kn), e, nl = kn + 1 + vn + 1, old = len;
-    static char keep[CFG_MAX + 1];                      /* (static: 2 KiB off the stack; main loop only) */
-    for (int i = 0; i <= len; i++) keep[i] = text[i];
-    if (o >= 0) { e = line_end(o) + 1; if (e > len) e = len; for (int i = e; i < len; i++) text[o + i - e] = text[i]; len -= e - o; }
-    if (len + nl > (int)CFG_MAX) { for (int i = 0; i <= old; i++) text[i] = keep[i]; len = old; return O705_ENOSPC; }
+    int o = find(k, kn), e = o < 0 ? 0 : line_end(o) + 1;
+    if (e > len) e = len;
+    if (len - (o < 0 ? 0 : e-o) + kn + vn + 2 > (int)CFG_MAX) return O705_ENOSPC;
+    if (o >= 0) {
+        for (int i = e; i < len; i++) text[o+i-e] = text[i];
+        len -= e-o;
+    }
     for (int i = 0; i < kn; i++) text[len++] = k[i];
     text[len++] = '=';
     for (int i = 0; i < vn; i++) text[len++] = v[i];
@@ -860,9 +869,20 @@ static int set_line(const char *k, int kn, const char *v, int vn)     /* the lin
 static int put_line(const char *k, const char *v) { int kn = 0, vn = 0; while (k[kn]) kn++; while (v[vn]) vn++; return set_line(k, kn, v, vn); }
 #endif
 
+#if BI_OWNER
+static int is(const char *, int, const char *);
+#include "owner_store.inc"
+#endif
 void eepcfg_init(void)
 {
 #if EEP_WRITE_ENABLE
+    if (boot_path != BOOT_LEGACY_RIG) {
+        eep_write_enable = 0;
+        set_text(defaults, (int)sizeof defaults - 1);
+        store = ST_RAM;
+        log_printf("settings: dual or unknown loader, RAM only");
+        return;
+    }
     log_printf("settings: EEPROM store ENABLED in this build (EEP_WRITE_ENABLE=1): block S on 0x51 / 0x53, memory %04x..%04x", S_LO, S_HI - 1u);
     load();
     hot_load();                                         /* 20261221v87 */
@@ -870,11 +890,16 @@ void eepcfg_init(void)
 #else
     set_text(defaults, (int)sizeof defaults - 1);
     store = ST_RAM;
+#if BI_OWNER
+    own_start();
+    log_printf("settings: TF rx=%d net=%d, no EEPROM writes", owner_storage_status(0), owner_storage_status(1));
+#else
     log_printf("settings: built-in defaults, RAM only (EEP_WRITE_ENABLE=0: the EEPROM is not used by this build)");
+#endif
 #endif
 }
 int eepcfg_source(void) { return store == ST_EEPROM ? O705_SET_EEPROM : O705_SET_DEFAULTS; }
-int eepcfg_active(void) { return EEP_WRITE_ENABLE && store != ST_UNREADABLE; }
+int eepcfg_active(void) { return eep_write_enable && store != ST_UNREADABLE; }
 
 int eepcfg_get(struct o705_setting *s)
 {
@@ -914,6 +939,9 @@ int eep_hot_rc = 1, eep_hot_slot = -1;                  /* the last slot commit:
 static int hot_key(const char *k, int kn) { return is(k, kn, "rstate") || is(k, kn, "pmrch"); }
 static int lazy_key(const char *k, int kn)              /* rstate, pmrch (both HOT since v87), rstk0..rstk99 */
 {
+#if BI_OWNER
+    if (is(k,kn,"rpanel") || is(k,kn,"rbcast") || is(k,kn,"rshort") || is(k,kn,"rtools") || is(k,kn,"rcw") || is(k,kn,"rrept") || is(k,kn,"rvoice")) return 1;
+#endif
     if (hot_key(k, kn)) return 1;                       /* (20261218: + pmrch, the PMR screen's channel: a dial step is no text commit) */
     if (kn < 5 || kn > 6 || k[0] != 'r' || k[1] != 's' || k[2] != 't' || k[3] != 'k') return 0;
     for (int i = 4; i < kn; i++) if (k[i] < '0' || k[i] > '9') return 0;
@@ -933,8 +961,12 @@ static void hot_start(void)                             /* v87: a hot change due
 #endif
 void eepcfg_poll(void)                                  /* main loop: one step of a commit; a commit starts unkeyed only */
 {
+#if BI_OWNER
+    own_poll();
+#endif
 #if EEP_WRITE_ENABLE
     uint32_t u0, us; int kind;
+    if (!eep_write_enable) return;
     if (C.st == C_IDLE) {
         uint32_t now = ms_now();
         int due = eep_deferred && now - eep_t_last >= 500u, lz = eep_lazy && now - eep_lazy_last >= LAZY_MS;   /* (v85: after the LAST change) */
@@ -972,6 +1004,10 @@ int eepcfg_put(const char *kv, int *detail)
     o = find(kv, kn);                                   /* unchanged: nothing to do (no commit) */
     if (o >= 0) { e = line_end(o); same = e - o == kn + 1 + vn; for (int i = 0; same && i < vn; i++) same = text[o + kn + 1 + i] == kv[kn + 1 + i]; if (same) return O705_OK; }
     if ((r = set_line(kv, kn, kv + kn + 1, vn)) != O705_OK) return r;
+#if BI_OWNER
+    if (boot_path==BOOT_DUAL) { own_changed(kv,kn); if (detail) *detail=1; return O705_OK; }
+#endif
+    if (boot_path != BOOT_LEGACY_RIG) { if (detail) *detail = 1; return O705_OK; }
     if (hot_key(kv, kn)) {                              /* 20261221v87: rstate / pmrch - RAM now, a ring slot HOT_REST_MS after the last change */
         if (!eep_hot) { eep_hot = 1; eep_hot_first = ms_now(); }
         eep_hot_last = ms_now(); eep_lazy_puts++;
@@ -1022,9 +1058,13 @@ static void c_abort(void)                               /* the bound ran out: th
  * emulated bus, all eight pages ~0.4 s): a commit cut by the bound leaves the old copy current (page 0 is written last) */
 int eepcfg_flush(uint32_t max_ms)
 {
+#if BI_OWNER
+    if (boot_path==BOOT_DUAL) return eep_flush_rc=own_flush();
+#endif
 #if EEP_WRITE_ENABLE
     uint32_t t0 = ms_now(), n = 0;
     int rc;
+    if (!eep_write_enable) return eep_flush_rc = O705_OK;
     if (bl_confirm_result == -100 || store == ST_UNREADABLE) {
         log_printf("eepcfg: power-off flush: not written (%s)", store == ST_UNREADABLE ? "settings unreadable at start" : "before confirm()");
         return eep_flush_rc = O705_EIO;
@@ -1058,6 +1098,7 @@ int eepcfg_state_console(const char *a, char *o, int cap)
     if (streq(a, "save")) {
         app_state_save(eepcfg_lazy_put);
 #if EEP_WRITE_ENABLE
+        if (!eep_write_enable) return snprintf_(o, cap, "state: RAM only");
         if (!eep_lazy && !eep_deferred && !eep_hot) return snprintf_(o, cap, "state: nothing changed since the last commit");
         if (commits >= MAX_COMMITS) return snprintf_(o, cap, "state: %d commits this power-up: not now (in RAM; the power-off flush writes it)", MAX_COMMITS);
         eep_deferred = 1; eep_t_last = now - 500u;

@@ -3,7 +3,7 @@
 # TONE - / + = the channel's CTCSS / DCS (held: the next group OFF / CTCSS / DCS N / DCS I); SCAN (also the SCAN key) stops on a busy
 # channel; SQL = the next squelch preset (the AF/RF/SQL knob too). Receive only: TX is blocked on these channels by the RT-core unless
 # MENU > Receiver > PMR446 TX (0.5 W at most; not legal with this radio in the EU).
-# 20261219 merge (UI consistency, docs/UI_CONSISTENCY.md): header from x 8 with the rule at y 22, the key row y 226..270 (44 px)
+# 20261219 merge (UI consistency, docs/UI_CONSISTENCY.md): header from x 8 with the rule at y 22, the key row y 238..269 (44 px)
 screen PMR
 label  utc    8   0   86  22 bind=utc fg=dim font=small
 label  ttl    100 0   140 22 text=PMR446 fg=accent font=small
@@ -20,10 +20,10 @@ label  sql    8   134 110 22 bind=pmr:4 fg=dim font=label tap=pmr:6
 label  scan   124 134 120 22 bind=pmr:5 fg=dim font=label tap=pmr:5
 label  note   8   158 464 18 bind=pmr:6 fg=dim font=small
 label  msg    8   178 464 18 bind=msg fg=accent font=small
-key    k1    8   226 61 44 text=BACK tap=back
-key    k2    75  226 61 44 text=CH- tap=pmr:1
-key    k3    142 226 61 44 text=CH+ tap=pmr:2
-key    k4    209 226 61 44 text=TONE- tap=pmr:3 hold=pmr:3
-key    k5    276 226 61 44 text=TONE+ tap=pmr:4 hold=pmr:4
-key    k6    343 226 61 44 text=SCAN tap=pmr:5
-key    k7    410 226 62 44 text=SQL tap=pmr:6
+key    k1    8   238 62 32 text=BACK tap=back
+key    k2    75  238 62 32 text=CH- tap=pmr:1
+key    k3    142 238 62 32 text=CH+ tap=pmr:2
+key    k4    209 238 62 32 text=TONE- tap=pmr:3 hold=pmr:3
+key    k5    276 238 62 32 text=TONE+ tap=pmr:4 hold=pmr:4
+key    k6    343 238 62 32 text=SCAN tap=pmr:5
+key    k7    410 238 62 32 text=SQL tap=pmr:6

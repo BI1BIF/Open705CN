@@ -3,7 +3,7 @@
 # The header label / SUB = the next submode (700D 700E 1600); SQL tap = squelch on / off, hold = threshold +1 dB; TEST = test frames
 # (BER); the TX label is SCOPE's (tap = TX through the normal gates, hold = TUNE). BACK / a home screen = FreeDV off.
 # 20261219 (UI consistency, docs/UI_CONSISTENCY.md): the header row x 8 .. 472 (11 px, the mode in the accent, UTC dim), rule at y 22;
-# the message line 11 px accent; the key row y 226..270 on the 6-column grid
+# the message line 11 px accent; the key row y 238..269 on the 6-column grid
 screen FDV
 label  fm     8   0   84  22 bind=fdv:0 fg=accent on=fdv:0 tap=fdv:1 font=small
 label  frq    94  0   130 22 bind=fdv:1 font=small
@@ -19,8 +19,8 @@ label  foff   312 78  160 26 bind=fdv:10 fg=dim
 label  ber    8   108 464 26 bind=fdv:4
 label  txtx   8   138 464 26 bind=fdv:7 fg=dim
 label  msg    8   200 464 16 bind=msg fg=accent font=small
-key    k1     8   226 88 44 text=BACK tap=back
-key    k2     102 226 88 44 text=MODE tap=sheet:MODE
-key    k3     196 226 88 44 text= bind=fdv:12 tap=fdv:1
-key    k4     290 226 88 44 text= bind=fdv:13 on=fdv:13 tap=fdv:2 hold=fdv:3
-key    k5     384 226 88 44 text= bind=fdv:11 on=fdv:11 tap=fdv:4
+key    k1     8   238 88 32 text=BACK tap=back
+key    k2     102 238 88 32 text=MODE tap=sheet:MODE
+key    k3     196 238 88 32 text= bind=fdv:12 tap=fdv:1
+key    k4     290 238 88 32 text= bind=fdv:13 on=fdv:13 tap=fdv:2 hold=fdv:3
+key    k5     384 238 88 32 text= bind=fdv:11 on=fdv:11 tap=fdv:4

@@ -40,7 +40,8 @@ void gfx_rect(int x, int y, int w, int h, uint16_t c)
         for (int i = 0; i < w; i++) p[i] = c;
     }
 }
-void gfx_fill(uint16_t c) { gfx_rect(0, 0, LCD_W, LCD_H, c); }
+#include "bi_touch.inc"
+void gfx_fill(uint16_t c) { if(gfx_fb==canvas)ncap45=0; gfx_rect(0, 0, LCD_W, LCD_H, c); }
 static void queue(int x, int y, int w, int h)
 {
     for (int i = 0; i < ndirty; i++) {                              /* inside one already queued: nothing to add */
@@ -73,6 +74,7 @@ void gfx_present(int x, int y, int w, int h)
         for (int j = y0; j < y1; j++)
             for (int i = x0; i < x1; i++) { uint16_t c = gfx_ovl[j * LCD_W + i]; if (c != okey) bk[j * LCD_W + i] = c; }
     }
+    compose45(bk,x,y,w,h);
     gfx_presents++; gfx_present_px += (uint32_t)(w * h);
     queue(x, y, w, h);
 }

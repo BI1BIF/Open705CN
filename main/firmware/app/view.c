@@ -29,7 +29,11 @@ static void text_in(const struct uiw *w, int x, int y, int wd, int h, const char
     uf_clip(0, 0, LCD_W, LCD_H);
 }
 static void small_at(int x, int y_top, const char *s, uint16_t fg) { uf_text(F_SMALL, x, y_top + uf_cap(F_SMALL), fg, UF_BLEND, s); }
-static uint16_t back(const struct uiw *w) { return w->bg == UI_NONE ? ui_pal[K_BG] : PC(w->bg); }
+static uint16_t back(const struct uiw *w)
+{
+    if (ui_cur == SC_ANALOG && !ui_scr[ui_cur].sd && w->type == W_NEEDLE) return rad_theme == TH_DAY ? RGB(3,13,24) : ui_pal[K_BG];
+    return w->bg == UI_NONE ? ui_pal[K_BG] : PC(w->bg);
+}
 
 /* ---------------------------------------------------------------- 20261218: the shared touch-surface style (docs/UI_CONSISTENCY.md)
  * Every touch surface - value chip, key, tile, list row - is the home screen's chip: a rounded rectangle (radius UI_R) in its fill
@@ -154,7 +158,12 @@ static void fg_cells(const struct uiw *w, struct fgc *g)
         x += g->w[i];
     }
 }
-int ui_freq_band_edge(const struct uiw *w) { struct fgc g; fg_cells(w, &g); return g.edge; }
+static int bi_tuning_header(void)
+{
+    return !ui_scr[ui_cur].sd && (ui_is_home(ui_cur) || ui_cur == SC_SCOPE ||
+        ui_cur == SC_MODE || ui_cur == SC_FIL || ui_cur == SC_BAND);
+}
+int ui_freq_band_edge(const struct uiw *w) { if (bi_tuning_header()) return bi_freq(-1); struct fgc g; fg_cells(w, &g); return g.edge; }
 static int fg_step(const struct uiw *w, int x)          /* the tuning step of the kHz / Hz digit under x (0 = none) */
 {
     struct fgc g; int st = 0, k = 0;
@@ -192,6 +201,7 @@ static void draw_freq_groups(const struct uiw *w, int held)
 }
 int ui_freq_digit_step(const struct uiw *w, int x)
 {
+    if (bi_tuning_header()) return bi_freq(x);
     if (w->flags & UIF_GROUPS) return fg_step(w, x);
     int16_t cx[16], cw[16]; char f[16]; int n, k = 0, idx = -1, total = 0, st = 1;
     rad_freq_text64(rad_disp_hz(), f, sizeof f);                     /* (20261218v30: as B_FREQ_MAIN shows it) */
@@ -425,6 +435,14 @@ static void meter_widget(const struct uiw *w, int full)
 }
 void ui_view_meter(int full)
 {
+    if (!ui_scr[ui_cur].sd && ui_cur==SC_ANALOG) {
+        bi_wide_meter(full);
+        return;
+    }
+    if (!ui_scr[ui_cur].sd && (ui_cur == SC_MAIN || ui_cur == SC_SCOPE || ui_cur == SC_DUAL)) {
+        bi_meter(full);
+        return;
+    }
     struct uiscr *s = &ui_scr[ui_cur];
     for (int i = 0; i < s->n; i++) {
         struct uiw *w = &s->w[i];
@@ -488,6 +506,16 @@ static void wfc_init(void)
     static const uint8_t nightred[2][3] = { { 0, 0, 0 }, { 255, 0, 0 } };
     uint8_t st[3][3];
     if (rad_night) ramp(nightred, 2);
+    else if (!rad_wfmap && rad_theme >= TH_MINT) {
+        /* Graphite inherits the selected waterfall. For "mono" and "theme", honour the
+         * separately selected waterfall mapping below. */
+        static const uint8_t gradients[TH_GRAPHITE-TH_MINT][9][3] = {
+            {{0,4,42},{0,12,115},{0,95,255},{4,233,245},{190,255,84},{255,243,28},{255,179,0},{255,77,41},{255,239,249}},
+            {{1,5,36},{6,19,98},{0,108,255},{0,229,240},{68,253,137},{241,253,33},{255,193,0},{255,77,38},{255,244,187}},
+            {{1,2,17},{0,27,75},{0,102,155},{1,202,214},{187,235,164},{255,205,22},{255,155,12},{255,101,5},{255,238,209}}
+        };
+        ramp(gradients[ui_signal_theme()-TH_MINT],9);
+    }
     else if (rad_wfmap == 0) ramp(classic, 9);
     else {                                                          /* mono / theme: from the palette */
         uint16_t c[3] = { 0, ui_pal[K_TEXT], ui_pal[K_TEXT] };
@@ -495,16 +523,25 @@ static void wfc_init(void)
         for (int k = 0; k < 3; k++) { st[k][0] = (uint8_t)((c[k] >> 11) * 255 / 31); st[k][1] = (uint8_t)(((c[k] >> 5) & 63) * 255 / 63); st[k][2] = (uint8_t)((c[k] & 31) * 255 / 31); }
         ramp((const uint8_t (*)[3])st, rad_wfmap == 2 ? 3 : 2);
     }
-    wfc_key = rad_theme | rad_wfmap << 4; wfc_gen++;
+    wfc_key = rad_theme | rad_wfmap << 5; wfc_gen++;
 }
 /* 20261219: levels from bins - 0.5 dB a bin unit, REF (the floor) .. REF + range = 0 .. 255; kl12 = levels per bin unit (Q12), a bin
  * value in Q8 (interpolated) x kl12 >> 20 = the level */
 static int kl12(void) { return (255 << 12) / (2 * rad_range_db()); }
 static int lev8(int v8, int fl8, int k) { int c = ((v8 - fl8) * k) >> 20; return c < 0 ? 0 : c > 255 ? 255 : c; }
+static const struct uiw *scope_plot(const struct uiw *w)
+{
+    static struct uiw plot;
+    int h=bi_plan_height(w);
+    if(!h)return w;
+    plot=*w;
+    plot.y+=h;plot.rows-=h;plot.h-=h;
+    return &plot;
+}
 static const struct uiw *scope_w(void)
 {
     struct uiscr *s = &ui_scr[ui_cur];
-    for (int i = 0; i < s->n; i++) if (s->w[i].type == W_SCOPE) return &s->w[i];
+    for (int i = 0; i < s->n; i++) if (s->w[i].type == W_SCOPE) return scope_plot(&s->w[i]);
     return 0;
 }
 void ui_scope_rect(int *x, int *y, int *w, int *h, int *spec)
@@ -516,13 +553,159 @@ void ui_scope_rect(int *x, int *y, int *w, int *h, int *spec)
 static void pass_band(const struct uiw *w, int *x0, int *x1)
 {
     int wd = rad_fil_hz(), sp = span_hz_of(rad_span), lo, hi, c = w->x + w->w / 2;
-    if (MIF_SSB_USB(rad_mode)) { lo = 300 + rad_shift; hi = lo + wd - 300; }
-    else if (rad_mode == MIF_LSB) { hi = -300 - rad_shift; lo = hi - wd + 300; }
-    else { lo = -wd / 2 + rad_shift; hi = wd / 2 + rad_shift; }
+    if (MIF_SSB_USB(rad_mode) || rad_mode==MIF_LSB || rad_mode==MIF_AM) {
+        rad_pass_edges(&lo,&hi);
+        if (rad_mode==MIF_LSB) { int temp=hi; hi=-lo; lo=-temp; }
+    } else {
+        int shift=(rad_mode==MIF_CW || rad_mode==MIF_RTTY)?-rad_shift:rad_shift;
+        lo=-wd/2+shift; hi=wd/2+shift;
+    }
     *x0 = c + (int)((int64_t)lo * w->w / sp); *x1 = c + (int)((int64_t)hi * w->w / sp);
     if (*x0 < w->x) *x0 = w->x;
     if (*x1 > w->x + w->w) *x1 = w->x + w->w;
+    if (*x0>=w->x+w->w) *x0=w->x+w->w-1;
     if (*x1 <= *x0) *x1 = *x0 + 1;
+}
+/* Only the built-in M.SCOPE views share this palette. SD and decoder layouts
+ * retain their own dimensions, colours and gesture maps. */
+static int bi_panorama(void)
+{
+    return !ui_scr[ui_cur].sd && (ui_cur == SC_MAIN || ui_cur == SC_SCOPE ||
+                                ui_cur == SC_DUAL || ui_cur == SC_ANALOG);
+}
+static int spectrum_height(const struct uiw *w)
+{
+    /* Reserve the scale between the spectrum and waterfall. This also bounds each
+     * asynchronous 3D strip, including those finished by ui_view_scope_idle. */
+    if (bi_panorama()) return w->rows - (ui_cur == SC_MAIN ? 22 : 20);
+    return w->rows < w->h ? w->rows : w->h;
+}
+#define SCOPE_COL(slot,day) (rad_theme==TH_DAY ? (day) : ui_pal[(slot)])
+#define SCOPE_MARK SCOPE_COL(K_CUR,RGB(255,219,50))
+/* /OPEN705/WALL/SCOPE.BMP. Strict 480x96 BGR24 BI_RGB, bottom-up or top-down.
+ * One short SD read per poll slice, never in the spectrum paint path. Only
+ * publish complete images. Black fallback also works in the first frame. */
+static uint8_t wall_pixels[48][60] FASTBSS;
+static uint16_t wall_palette[4];
+static unsigned char wall_ready;
+static int wall_phase;
+int wall_on=1,wall_file,wall_level=65;
+void wall_reset(void)
+{
+    wall_phase=wall_ready=0;
+    rad_ui_mark();
+}
+static int wall_busy(void)
+{
+#if BI_OWNER_BENCH
+    /* No SD seeks while a digital call or decoder load is active. */
+    return ov_claim || ov_status.state==OV_LOAD || ov_status.state==OV_READ ||
+        (ov_status.mode && ov_status.last_ms && ms_now()-ov_status.last_ms<800u);
+#else
+    return 0;
+#endif
+}
+const char *wall_note(void)
+{
+    if(!wall_on)return bi_zh?"黑底":"Black";
+    if(!bi_card)return bi_zh?"无卡":"No card";
+    if(wall_phase==-1)return bi_zh?"未找到文件":"File missing";
+    if(wall_phase==-2)return bi_zh?"格式错误":"Bad BMP";
+    if(wall_phase==-3)return bi_zh?"读取失败":"Read error";
+    if(!wall_ready)return wall_busy()?(bi_zh?"等待接收完成":"Waiting for RX"):(bi_zh?"正在加载":"Loading");
+    if(rad_scope3d || rad_theme==TH_NIGHT)return bi_zh?"暂停显示":"Hidden";
+    return bi_zh?"已就绪":"Ready";
+}
+static unsigned wall_le(const unsigned char *p)
+{
+    return p[0]|((unsigned)p[1]<<8)|((unsigned)p[2]<<16)|((unsigned)p[3]<<24);
+}
+void wall_poll(unsigned now)
+{
+    static const char *const paths[]={"/OPEN705/WALL/SCOPE.BMP","/OPEN705/WALL/SCOPE1.BMP","/OPEN705/WALL/SCOPE2.BMP"};
+    static uint32_t sums[4][4],prev;
+    static int down,applied;
+    unsigned char buf[1440];
+    int phase=wall_phase;
+    if(!wall_read || !bi_card || !wall_on){
+        if(phase)wall_reset();
+        return;
+    }
+    if(wall_ready){
+        if(applied!=wall_level)goto palette;
+        return;
+    }
+    int menu=ui_cur==SC_GROUP && set_grp==G_SCOPE;
+    if(phase<0 || (!menu && (!bi_panorama() || rad_scope3d || rad_theme==TH_NIGHT)) ||
+       rad_tx_st || now-prev<16u || wall_busy())return;
+    const char *path=paths[wall_file];
+    prev=now;
+    if(!phase){
+        int sz=api_file_size(path);
+        if(sz==-4)return;
+        wall_phase=sz==-2?-1:-3;
+        if(sz<0 || (sz==138294 && api_file_read(path,0,buf,54)!=54)){rad_ui_mark();return;}
+        wall_phase=-2;
+        if(sz!=138294 || buf[0]!='B' || buf[1]!='M' || wall_le(buf+2)!=138294 ||
+           wall_le(buf+10)!=54 || wall_le(buf+14)!=40 || wall_le(buf+18)!=480 ||
+           wall_le(buf+26)!=0x00180001u || wall_le(buf+30) ||
+           (wall_le(buf+22)!=96 && wall_le(buf+22)!=0u-96u)){rad_ui_mark();return;}
+        down=wall_le(buf+22)!=96;
+        memset(sums,0,sizeof sums);
+        wall_phase=1;
+        return;
+    }
+    if(api_file_read(path,54u+2880u*(phase-1),buf,sizeof buf)!=(int)sizeof buf) { wall_phase=-3;rad_ui_mark();return; }
+    uint8_t *row=wall_pixels[down?phase-1:48-phase];
+    for(int x=0;x<60;++x) {
+        unsigned bits=0;
+        for(int i=0;i<4;++i){
+            const uint8_t *p=buf+24*x+6*i;
+            unsigned b=p[0]+p[3],g=p[1]+p[4],r=p[2]+p[5];
+            unsigned l=r+2*g+b;
+            unsigned idx=(l>=340)+(l>=750)+(l>=1190);
+            sums[idx][0]+=r;sums[idx][1]+=g;sums[idx][2]+=b;sums[idx][3]+=2;
+            bits|=idx<<(2*i);
+        }
+        row[x]=(uint8_t)bits;
+    }
+    if(++wall_phase<=48)return;
+palette:
+    /* 100% is a trace-safe 5/8 of the source. Keep the accumulated
+       palette, so changing the level neither reads nor rewrites pixels. */
+    for(int i=0;i<4;i++){
+        uint32_t *p=sums[i];
+        unsigned div=(p[3]?p[3]:1u)*160u;
+        wall_palette[i]=RGB(p[0]*wall_level/div,p[1]*wall_level/div,p[2]*wall_level/div);
+    }
+    wall_phase=-4; wall_ready=1; applied=wall_level; rad_ui_mark();
+}
+/* Repeat each sample across two native pixels. The passband, scale, trace
+ * and watermark-free waterfall are drawn by the original pipeline. */
+static void __attribute__((optimize("O2"))) wall_paint48(int top,int h)
+{
+    uint32_t colors[4];
+    for(int i=0;i<4;i++) colors[i]=wall_palette[i]*65537u;
+    uint32_t *dst=(uint32_t *)(void *)(gfx_fb+top*LCD_W);
+    for(int y=0;y<h;y++){
+        const uint8_t *row=wall_pixels[y*48/h];
+        for(int j=0;j<60;++j) {
+            unsigned a=row[j];
+            *dst++=colors[a&3]; *dst++=colors[(a>>2)&3];
+            *dst++=colors[(a>>4)&3]; *dst++=colors[a>>6];
+        }
+    }
+}
+
+static void bi_grid(const struct uiw *w, int h, int px0, int px1)
+{
+    if(wall_ready && !rad_scope3d && !(w->flags&UIF_3D) && !rad_tx_st && h>0 &&
+       w->y+h<=LCD_H && !((uintptr_t)gfx_fb&3u) && rad_theme!=TH_NIGHT)
+        wall_paint48(w->y,h);
+    else gfx_rect(0,w->y,480,h,wall_on?SCOPE_COL(K_SCOPE,RGB(1,12,24)):0);
+    if (px0 >= 0 && px1 > px0 && px1 <= 480) gfx_rect(px0,w->y,px1-px0,h,SCOPE_COL(K_SHADE,RGB(0,70,62)));
+    for (int x=0; x<480; x+=30) gfx_rect(x,w->y,1,h,SCOPE_COL(K_LINE,RGB(27,48,66)));
+    for (int y=5; y<h; y+=13) hline(0,w->y+y,480,SCOPE_COL(K_LINE,RGB(28,48,66)));
 }
 static void grid(const struct uiw *w, int h)
 {
@@ -544,20 +727,65 @@ static void xmap(int w)
     xm_w = w;
 }
 static inline int bin8(const uint8_t *b, int x) { int i = xm_i[x]; return (b[i] << 8) + (b[i + 1] - b[i]) * xm_f[x]; }   /* Q8 */
+/* Matched to the selected T1/T2/T3 study: amplitude above the common
+ * floor, not distance below a local peak. Keep the hot path to one load
+ * per pixel. Fixed 0.64 power curve sampled at build time, no FP. */
+static uint16_t trace_ramp[LCD_H];
+static uint16_t scope_mix(uint16_t lo, uint16_t hi, unsigned a)
+{
+    unsigned b = 255 - a;
+    unsigned r = ((lo >> 11)*b + (hi >> 11)*a + 127)/255;
+    unsigned g = (((lo >> 5)&63)*b + ((hi >> 5)&63)*a + 127)/255;
+    unsigned u = ((lo&31)*b + (hi&31)*a + 127)/255;
+    return (uint16_t)((r<<11)|(g<<5)|u);
+}
+static void trace_colors(int h, int home, uint16_t low, uint16_t edge)
+{
+    static const uint8_t power[65] = { 0,18,28,36,43,50,56,62,67,73,78,83,87,92,96,101,105,109,113,117,121,125,129,132,136,140,143,147,150,154,157,160,164,167,170,173,176,180,183,186,189,192,195,198,201,204,206,209,212,215,218,221,223,226,229,231,234,237,239,242,245,247,250,252,255 };
+    static int prev_h;
+    static uint16_t prev_low,prev_high;
+    uint16_t high=low;
+    if (home) {
+        switch (rad_theme) {
+        case TH_MINT: high=RGB(0,195,162); break;
+        case TH_BLUE: high=RGB(32,140,243); break;
+        case TH_GOLD: high=RGB(249,150,0); break;
+        default: high=scope_mix(low,edge,142); break;
+        }
+    }
+    if (prev_h==h && prev_low==low && prev_high==high) return;
+    for (int i=0;i<h;i++) {
+        unsigned k=(unsigned)i*64*256/h, j=k>>8, t=k&255;
+        unsigned gain=(power[j]*(256-t)+power[j+1]*t+128)>>8;
+        trace_ramp[h-1-i]=scope_mix(low,high,gain);
+    }
+    prev_h=h; prev_low=low; prev_high=high;
+}
 /* the live spectrum. 20261219: the trace interpolated across the bins like the waterfall, and drawn per COLUMN (was an aa_line per
  * pixel step: 17 ms a frame in the emulator, the SCOPE screen lost frames): column x holds the polyline from the midpoint with its
  * left neighbour through its own point to the midpoint with its right one - one vertical run in the trace colour, its two end pixels
  * blended by their coverage (1/16 px; a flat piece = two pixels as Wu's line); the area under it filled from the run down */
 static void __attribute__((optimize("O2"))) spec_2d(const struct uiw *w, const uint8_t *bins, int floor)
 {
-    static int16_t yv[LCD_W] FASTBSS;
-    int h = w->rows < w->h ? w->rows : w->h, px0, px1, fl8 = floor << 8, k = h * 16 * 256 / (2 * rad_range_db()), n = w->w;   /* (1/16 px per bin unit, Q8) */
+    /* Repeat the two endpoints to remove conditional neighbour loads
+     * at x=0 and x=n-1, including on a preempted Thumb run. */
+    static int16_t samples[LCD_W+2] FASTBSS;
+    int16_t *yv=samples+1;
+    int home = bi_panorama();
+    int h = spectrum_height(w), px0, px1, fl8 = floor << 8, k = h * 16 * 256 / (2 * rad_range_db()), n = w->w;   /* (1/16 px per bin unit, Q8) */
+    if (n<=0 || n>LCD_W || h<=0 || h>LCD_H) return;
     int ytop = w->y * 16, ylast = w->y + h - 1;
     uint16_t cf = ui_pal[K_FILL], ct = ui_pal[K_CYAN];
     pass_band(w, &px0, &px1);
-    gfx_rect(w->x, w->y, w->w, h, ui_pal[K_SCOPE]);
-    gfx_rect(px0, w->y, px1 - px0, h, ui_pal[K_SHADE]);
-    grid(w, h);
+    if (home) {
+        if (rad_theme == TH_DAY) { cf = RGB(0,53,61); ct = RGB(183,255,244); }
+        bi_grid(w,h,px0,px1);
+    } else {
+        gfx_rect(w->x, w->y, w->w, h, ui_pal[K_SCOPE]);
+        gfx_rect(px0, w->y, px1 - px0, h, ui_pal[K_SHADE]);
+        grid(w,h);
+    }
+    trace_colors(h,home,cf,ct);
     xmap(n);
     for (int x = 0; x < n && x < LCD_W; x++) {                     /* the bottom = the reference, the height = the display range */
         int vq = (int)(((int64_t)(bin8(bins, x) - fl8) * k) >> 16);   /* (1/16 px) */
@@ -565,8 +793,9 @@ static void __attribute__((optimize("O2"))) spec_2d(const struct uiw *w, const u
         if (vq > (h - 1) * 16) vq = (h - 1) * 16;
         yv[x] = (int16_t)(ylast * 16 - vq);                         /* (pixel row r = r * 16) */
     }
-    for (int x = 0; x < n && x < LCD_W; x++) {
-        int yc = yv[x], ym0 = x ? (yv[x - 1] + yc) >> 1 : yc, ym1 = x + 1 < n ? (yv[x + 1] + yc) >> 1 : yc;
+    yv[-1]=yv[0]; yv[n]=yv[n-1];
+    for (int x=0; x<n; x++) {
+        int yc=yv[x], ym0=(yv[x-1]+yc)>>1, ym1=(yv[x+1]+yc)>>1;
         int t = yc < ym0 ? yc : ym0, b = yc > ym0 ? yc : ym0, ya, yb, ca, cb;
         uint16_t *col = gfx_fb + w->x + x, *q;
         if (ym1 < t) t = ym1;
@@ -577,11 +806,12 @@ static void __attribute__((optimize("O2"))) spec_2d(const struct uiw *w, const u
         q = col + ya * LCD_W;
         *q = !rad_aa || ca >= 16 ? ct : aa_mix(ct, *q, ca);
         for (int y = ya + 1; y < yb; y++) { q += LCD_W; *q = ct; }
-        if (yb > ya) { q = col + yb * LCD_W; *q = !rad_aa ? (cb >= 8 ? ct : cf) : aa_mix(ct, cf, cb); }
-        for (int y = yb + 1; y <= ylast; y++) { q += LCD_W; *q = cf; }   /* the area under the trace */
+        if (yb > ya) { cf = trace_ramp[yb-w->y]; q = col + yb * LCD_W; *q = !rad_aa ? (cb >= 8 ? ct : cf) : aa_mix(ct, cf, cb); }
+        for (int y = yb + 1; y <= ylast; y++) { q += LCD_W; *q = trace_ramp[y-w->y]; }
         if ((x & 127) == 127) m_radio_sample();                     /* (no knob edge lost while a frame is drawn) */
     }
-    gfx_rect(w->x + w->w / 2, w->y, 1, h, ui_pal[K_ACCENT]);        /* the receive frequency */
+    gfx_rect(w->x + w->w / 2, w->y, 1, h, home ? SCOPE_MARK : ui_pal[K_ACCENT]);
+    if (home) for (int r=0; r<4; r++) gfx_rect(237+r,w->y+r,7-2*r,1,SCOPE_MARK);
 }
 /* 2D waterfall: 1 px rows; each row the bins interpolated across (xmap), its level in the colour map, dithered (wfd: an ordered
  * dither along the row, thresholds 0 2 1 3 over 4 columns - the same in every row, so identical rows stay identical while they scroll:
@@ -712,10 +942,12 @@ static void __attribute__((optimize("O2"))) scope_3d(const struct uiw *w, const 
     static uint16_t pal3[128] FASTBSS, rcd[16][128] FASTBSS, rt0[128] FASTBSS; static int gen3 = -1;   /* the colours of the 16 depths (100 % .. 9/16): made once a colour map */
     const uint16_t *rc = rcd[0];
     uint16_t *fb = gfx_fb, bgc;
-    int y0 = w->y, ph_ = w->rows < w->h ? w->rows : w->h, ybot = y0 + ph_ - 1, rows = rad_3d_rows < 8 ? 8 : rad_3d_rows > N3D ? N3D : rad_3d_rows;
+    int y0 = w->y, ph_ = spectrum_height(w), ybot = y0 + ph_ - 1, rows = rad_3d_rows < 8 ? 8 : rad_3d_rows > N3D ? N3D : rad_3d_rows;
     int n = hn + 1 > rows ? rows : hn + 1, rise = ph_ * rad_3d_depth / 100, amp = ph_ * rad_3d_amp / 100, px = 0, last_dim = -1;
     const int32_t *gk = gk3;
-    int mk = (w->flags & UIF_3D) != 0, mx = w->w / 2; uint16_t mkd = RGB(0x7A, 0x55, 0x10), acc = ui_pal[K_ACCENT];   /* marker column (home screen B), dark amber below its accent ridge */
+    int mk = (w->flags & UIF_3D) != 0, mx = w->w / 2; uint16_t mkd = ui_pal[K_KEYB], acc = ui_pal[K_ACCENT];   /* marker column (home screen B), dark amber below its accent ridge */
+    int home = bi_panorama();
+    if (home) { mk = 1; acc = SCOPE_MARK; }
     depths(rows);
     if (gen3 != wfc_gen) {
         for (int i = 0; i < 128; i++) pal3[i] = wfc[48 + i * 207 / 127];                /* the colour map from its blue part up */
@@ -730,7 +962,8 @@ static void __attribute__((optimize("O2"))) scope_3d(const struct uiw *w, const 
         gen3 = wfc_gen;
     }
     bgc = aa_mix(pal3[0], 0, 3);                                                        /* the sky: almost black, a hint of the floor's blue (any theme) */
-    if (w->flags & UIF_3D) bgc = ui_pal[K_BG];                                           /* (home screen B: the sky = the screen) */
+    if (home) bgc = SCOPE_COL(K_SCOPE,RGB(1,12,24));
+    else if (w->flags & UIF_3D) bgc = ui_pal[K_BG];                                           /* (home screen B: the sky = the screen) */
     for (int x = xa; x < xb; x++) { horizon[x] = (int16_t)(ybot + 1); ptop[x] = (int16_t)(ybot + 1); pcol[x] = 0; }
     for (int k = 0; k < n; k++) {                                                         /* front (live) to back */
         const uint8_t *L = k ? h3l[(head - (k - 1) + N3D) % N3D] : live;
@@ -782,10 +1015,17 @@ static void scope_empty(const struct uiw *w)
 {
     int h = w->rows < w->h ? w->rows : w->h;
     if (w->flags & UIF_3D) { gfx_rect(w->x, w->y, w->w, w->h, ui_pal[K_BG]); return; }   /* (20261218: home screen B: sky until the first frame) */
-    gfx_rect(w->x, w->y, w->w, h, ui_pal[K_SCOPE]);
-    grid(w, h);
-    gfx_rect(w->x + w->w / 2, w->y, 1, h, ui_pal[K_ACCENT]);
-    if (h < w->h) { if (wfc_key != (rad_theme | rad_wfmap << 4)) wfc_init(); gfx_rect(w->x, w->y + h, w->w, w->h - h, wfc[0]); }
+    if (bi_panorama()) {
+        int ph = spectrum_height(w);
+        bi_grid(w,ph,0,0);
+        gfx_rect(w->x + w->w / 2,w->y,1,ph,SCOPE_MARK);
+        bi_scale(1);
+    } else {
+        gfx_rect(w->x, w->y, w->w, h, ui_pal[K_SCOPE]);
+        grid(w, h);
+        gfx_rect(w->x + w->w / 2, w->y, 1, h, ui_pal[K_ACCENT]);
+    }
+    if (h < w->h) { if (wfc_key != (rad_theme | rad_wfmap << 5)) wfc_init(); gfx_rect(w->x, w->y + h, w->w, w->h - h, wfc[0]); }
 }
 /* 20261219 (owner: not smooth): a steady cadence, locked to the IF-DSP's frame clock instead of the main loop's milliseconds. The
  * frames come at the stream's rate (10 / 20 / 30 a second, the DSP's own timer) but are TAKEN when the main loop gets to them (a long
@@ -832,6 +1072,7 @@ void ui_view_scope_idle(void)
     const struct uiw *w = scope_w();
     uint32_t c0;
     if (!s3.part || !w || w != s3.w || !rad_view_can) return;
+    if (!rad_scope3d && !(w->flags & UIF_3D)) { s3.part = 0; return; }
     c0 = api_cycles();
     if (strip3d(w)) gfx_present(w->x, w->y, w->w, w->rows < w->h ? w->rows : w->h);   /* (the 3D panel, whole) */
     rad_scope_us = us_since(c0);
@@ -848,6 +1089,14 @@ void ui_view_scope_frame(const uint8_t *bins, int floor, int draw)
     static int32_t sm[MIF_SCOPE_BINS];
     int is3d = rad_scope3d || (w && (w->flags & UIF_3D)), push, sp = is3d ? rad_3d_speed : rad_wf_speed, ph, fr10, df;   /* (20261218: style=3d = always 3D) */
     int py = 0, ph_ = w ? w->h : 0;                               /* the rows of the widget to present */
+    static int last_span = -1;
+    if (last_span != rad_span) {
+        /* Never blend old bins or 3D/waterfall rows into a different frequency axis. */
+        last_span = rad_span;
+        sm_ok = accn = lacc = line3 = f3 = 0;
+        hist_n = wf_pend = h3_n = s3.part = 0;
+        memset(acc, 0, sizeof acc);
+    }
     sp = sp < 0 || sp > 5 ? 1 : sp;
     fr10 = (rad_scope_rate >= 1 && rad_scope_rate <= 3 ? rad_scope_rate : 2) * 100;   /* frames a second x 10 */
     df = frames_since(&nf_last); f3 = f3 + df > 1000 ? 1000 : f3 + df;   /* (frames since the last 3D surface) */
@@ -877,8 +1126,8 @@ void ui_view_scope_frame(const uint8_t *bins, int floor, int draw)
     ph = lacc * 4096 / fr10;                                        /* the glide of the 3D history: 0 .. 4095 between two lines */
     if (push) line3 = 1;                                            /* (a line since the last 3D surface began, also on a frame not drawn) */
     if (!rad_view_can || !draw || !w) return;
-    if (wfc_key != (rad_theme | rad_wfmap << 4)) wfc_init();
-    if (last3d != is3d) { last3d = is3d; scope_empty(w); }
+    if (wfc_key != (rad_theme | rad_wfmap << 5)) wfc_init();
+    if (last3d != is3d) { last3d = is3d; s3.part = 0; scope_empty(w); }
     rad_scope_drawn++; rad_scope_t_draw = t;
     h3_levels();
     if (is3d) {                                                     /* v09: the 3D surface (10 / s; rad_3d_fast: every frame) over the 2D waterfall */
@@ -909,6 +1158,7 @@ void ui_view_scope_frame(const uint8_t *bins, int floor, int draw)
         c1 = api_cycles(); if (!waterfall_2d(w, floor)) ph_ = w->rows; rad_prof_us[1] = us_since(c1);   /* (no new row: only the spectrum to show) */
     }
     c1 = api_cycles();
+    if (bi_panorama()) bi_scale(0);
     if (ph_ > w->h) ph_ = w->h;
     if (py < ph_) gfx_present(w->x, w->y + py, w->w, ph_ - py);   /* the finished frame, in one copy: no half-drawn scope on the panel */
     rad_prof_us[3] = us_since(c1);
@@ -924,7 +1174,7 @@ static void khz_label(int hz, char *o, int cap, const char *u)
     if (a % 1000) snprintf_(o, cap, "%s%d.%d%s", hz < 0 ? "-" : hz > 0 && !*u ? "+" : "", a / 1000, a % 1000 / 100, u);
     else snprintf_(o, cap, "%s%d%s", hz < 0 ? "-" : "", a / 1000, u);
 }
-static void fil_diagram(const struct uiw *w, int on)
+void fil_diagram(const struct uiw *w, int on)
 {
     int lo1, hi1, lo, hi, k = rad_fil_edges(rad_mode, 1, &lo1, &hi1), bx = w->x + 15, by = w->y + 148, amin, amax, xl, xh, x0;
     char s[16];
@@ -957,6 +1207,7 @@ void ui_draw_widget(const struct uiw *cw, int full)
     struct uiw *w = (struct uiw *)cw;
     char t[96], b[80]; int st = 0, on = 0;
     uint32_t h = 2166136261u;
+    if (!ui_scr[ui_cur].sd && bi_widget(w,full)) return;
     b[0] = 0;
     if (w->bind > B_TEXT) st = ui_bind_text(w->bind, w->barg, b, sizeof b);
     if (w->on) on = ui_bind_text(w->on, 0, t, sizeof t) != 0;
@@ -969,7 +1220,7 @@ void ui_draw_widget(const struct uiw *cw, int full)
         return;
     case W_SCOPE:
         h = hashi(hashi(hashi(h, rad_scope), rad_theme), ui_cur);
-        if ((full || h != w->sig) && rad_view_can) { w->sig = h; scope_empty(w); gfx_present(w->x, w->y, w->w, w->h); }
+        if ((full || h != w->sig) && rad_view_can) { w->sig = h; s3.part = 0; scope_empty(scope_plot(w)); gfx_present(w->x, w->y, w->w, w->h); }
         return;
     case W_DECO: case W_WFALL: if (w->type == W_DECO && w->rows == 301) datv_widget(w, full); else dgv_widget(w, full); return;           /* M3: the decode list, the decoder waterfall (dgview.c) */   /* (20261219: rows=301 = the DATV picture, datvview.c) */
     case W_APRSL: case W_MAP: aprsv_widget(w, full); return;          /* 20261218: the APRS station list, the map (aprsview.c) */

@@ -32,11 +32,19 @@ struct aprs_cfg {
 };
 struct aprs_cfg aprs_cfg = { 0, 0, 0, 0, 0, 0, 0, 0, DEV_HZ, "", "open705", "", "", "DIRECT", "DIRECT", "", "" };
 static const char *const sym_tab[] = { "/>", "/-", "/[", "/k", "/b", "/v", "/Y", "/<", "\\n", "/_" };
+const char *aprs_my_symbol(void) { return sym_tab[(unsigned)aprs_cfg.sym % (sizeof sym_tab/sizeof *sym_tab)]; }
 static const char *const sym_name[] = { "car", "house", "jogger", "truck", "bike", "van", "yacht", "motorcycle", "node", "weather" };
 static const char *const path_tab[] = { "WIDE1-1,WIDE2-1", "WIDE1-1", "WIDE2-2", "WIDE2-1", "" };
 static const int every_tab[] = { 0, 5, 10, 15, 20, 30, 60, -1 };      /* minutes; -1 = smart beaconing */
+/* BIAF on TF supersedes legacy aprsfreq, preserving both encodings.
+ * Selecting RX or TX never overwrites the separately chosen frequency. */
+static uint32_t bound_hz;
 static const uint32_t freq_tab[] = { 144800000u, 144390000u, 145175000u, 144640000u, 144660000u };
-static const char *const freq_name[] = { "144.800 (EU)", "144.390 (US)", "145.175 (AU)", "144.640 (CN)", "144.660 (JP)" };
+static const char *const freq_name[][2] = {
+    {"Europe","欧洲"},{"United States","美国"},{"Australia","澳大利亚"},{"China","中国"},{"Japan","日本"},
+    {"Custom","自定义"},{"Current FM","当前 FM"} };
+int bi_aprs_status;  /* 0 default, 1 awaiting TF readback, 2 verified, 3 session only */
+static uint32_t freq_pending, freq_requested;
 #define NE(a) ((int)(sizeof a / sizeof a[0]))
 
 static struct {
@@ -68,20 +76,57 @@ static void put_key(const char *k, const char *v)
     app_cmd(O705_MSG_SETTINGS_PUT, kv, sizeof kv, 0);
 }
 static void put_int(const char *k, int v) { char t[12]; snprintf_(t, sizeof t, "%d", v); put_key(k, t); }
-static const char *const keys[] = { "aprs", "aprstx", "aprscall", "aprssym", "aprscmt", "aprspath", "aprsint", "aprspos", "aprslat", "aprslon", "aprsfreq", "dprs", "dprsr1", "dprsr2" };
-static int req_i = -1; static uint32_t req_t, req_on;
-void aprs_request_keys(void) { req_i = 0; }     /* (asked one by one from aprs_poll: the command queue is not flooded at the start) */
-static void request_step(uint32_t now)
+static void freq_select(uint32_t value)
 {
-    struct o705_setting s;
-    if (!rad_on) { req_on = 0; return; }
-    if (!req_on) req_on = ms_stamp_of(now);
-    if (req_i < 0 || req_i >= NE(keys) || now - req_on < 20000u || now - req_t < 100u) return;   /* (20 s after the receiver started: not in the start-up rush of RX_START, the state, the scope) */
-    req_t = now;
-    memset(&s, 0, sizeof s); snprintf_(s.kv, (int)sizeof s.kv, "%s", keys[req_i]);
-    if (app_cmd(O705_MSG_SETTINGS_GET, &s, sizeof s, 0) == 0) req_i++;
+    bound_hz=value<NE(freq_tab)?0:value;
+    aprs_cfg.freq=bound_hz?NE(freq_tab):(int)value;
 }
-static int atoi_(const char *v, int *o) { int x = 0, n = 0; if (!*v) return 0; for (; *v; v++) { if (*v < '0' || *v > '9') return 0; x = x * 10 + (*v - '0'); n++; } *o = x; return n > 0; }
+static void freq_commit(uint32_t value)
+{
+    struct o705_setting s={0};
+    freq_select(value);
+    freq_pending=value; freq_requested=ms_now(); bi_aprs_status=1;
+    snprintf_(s.kv,sizeof s.kv,"biaf=%u",value);
+    if (app_cmd(O705_MSG_SETTINGS_PUT,&s,sizeof s,0)) { bi_aprs_status=3; return; }
+    memset(&s,0,sizeof s); snprintf_(s.kv,sizeof s.kv,"biaf");
+    if (app_cmd(O705_MSG_SETTINGS_GET,&s,sizeof s,0)) bi_aprs_status=3;
+}
+int bi_aprs_set_hz(uint32_t hz)
+{
+    if (!o705_rx_ok(hz)) return 0;
+    freq_commit(hz);
+    return 1;
+}
+static const char *const keys[] = { "aprs", "aprstx", "aprscall", "aprssym", "aprscmt", "aprspath", "aprsint", "aprspos", "aprslat", "aprslon", "aprsfreq", "dprs", "dprsr1", "dprsr2" };
+/* The owner profile has already been checked and loaded into RAM. Resolve
+ * before RX and the first APRS screen. The old 20-second delayed read could
+ * show defaults and overwrite an operator's first edit. Exclude APRS TX. */
+void aprs_request_keys(void)
+{
+    char value[O705_SETTING_MAX];
+    for(int i=0;i<NE(keys);i++) {
+        if (streq(keys[i],"aprstx")) continue;
+        if (owner_aux_get(keys[i],value,sizeof value)) aprs_load_key(keys[i],value);
+    }
+    if(owner_aux_get("biaf",value,sizeof value)) aprs_load_key("biaf",value);
+}
+int owner_aprs_defaults(int (*put)(const char *))
+{
+    const char *s[]={0,0,aprs_cfg.call,aprs_my_symbol(),aprs_cfg.cmt,0,0,0,
+        aprs_cfg.lat,aprs_cfg.lon,0,0,aprs_cfg.r1,aprs_cfg.r2};
+    int v[]={aprs_cfg.on,0,0,0,0,aprs_cfg.path,aprs_cfg.every,aprs_cfg.pos,
+        0,0,bound_hz?(int)bound_hz:aprs_cfg.freq,aprs_cfg.dprs,0,0};
+    _Static_assert(NE(v)==NE(keys) && NE(s)==NE(keys),"APRS settings");
+    char kv[O705_SETTING_MAX];
+    for (int i=0;i<NE(keys);i++) {
+        if (streq(keys[i],"aprstx")) continue;
+        if (s[i]) snprintf_(kv,sizeof kv,"%s=%s",keys[i],s[i]);
+        else snprintf_(kv,sizeof kv,"%s=%d",keys[i],v[i]);
+        if (put(kv)) return -1;
+    }
+    return 0;
+}
+static int atoi_(const char *v, int *o) { int x = 0, n = 0; if (!*v) return 0; for (; *v; v++) { if (*v < '0' || *v > '9' || x > (2147483647-(*v-'0'))/10) return 0; x = x * 10 + (*v - '0'); n++; } *o = x; return n > 0; }
 /* "51.10200" / "-17.0388" degrees -> micro-degrees; 1 = ok */
 static int deg_parse(const char *s, int32_t *o, int lim)
 {
@@ -115,7 +160,19 @@ int aprs_load_key(const char *k, const char *v)            /* EV_SETTING of an A
     else if (streq(k, "aprspos") && atoi_(v, &x)) aprs_cfg.pos = x != 0;
     else if (streq(k, "aprslat")) snprintf_(aprs_cfg.lat, sizeof aprs_cfg.lat, "%s", v);
     else if (streq(k, "aprslon")) snprintf_(aprs_cfg.lon, sizeof aprs_cfg.lon, "%s", v);
-    else if (streq(k, "aprsfreq") && atoi_(v, &x) && x < NE(freq_tab)) aprs_cfg.freq = x;
+    else if (streq(k,"biaf")) {
+        int valid=atoi_(v,&x) && x>=0 && (x<NE(freq_tab) || o705_rx_ok((uint32_t)x));
+        if (bi_aprs_status==1) {
+            if (valid && (uint32_t)x==freq_pending) bi_aprs_status=2;
+            else if (!valid) bi_aprs_status=3;
+        } else if (!bi_aprs_status && valid) {
+            freq_select((uint32_t)x); bi_aprs_status=2;
+        }
+        rad_ui_mark();
+    }
+    else if (streq(k,"aprsfreq") && !bi_aprs_status && atoi_(v,&x)) {
+        if (x>=0 && (x<NE(freq_tab) || o705_rx_ok((uint32_t)x))) freq_select((uint32_t)x);
+    }
     else if (streq(k, "dprs") && atoi_(v, &x)) aprs_cfg.dprs = x != 0;
     else if (streq(k, "dprsr1")) snprintf_(aprs_cfg.r1, sizeof aprs_cfg.r1, "%s", v);
     else if (streq(k, "dprsr2")) snprintf_(aprs_cfg.r2, sizeof aprs_cfg.r2, "%s", v);
@@ -123,9 +180,9 @@ int aprs_load_key(const char *k, const char *v)            /* EV_SETTING of an A
     fixed_pos(); me_changed();
     return 1;
 }
-uint32_t aprs_freq(void) { return freq_tab[aprs_cfg.freq % NE(freq_tab)]; }
-int aprs_on_freq(void) { uint32_t f = aprs_freq(); return rad_on && rad_mode == MIF_FM && (rad_hz > f ? rad_hz - f : f - rad_hz) < 1000u; }
-void aprs_qsy(void) { rad_set_freq(aprs_freq()); rad_mode_set(MIF_FM); rad_say("APRS: %s FM", freq_name[aprs_cfg.freq % NE(freq_tab)]); }
+uint32_t aprs_freq(void) { return bound_hz?bound_hz:freq_tab[aprs_cfg.freq % NE(freq_tab)]; }
+int aprs_on_freq(void) { uint32_t f = aprs_freq(); return rad_on && rad_mode == MIF_FM && rad_hz==f; }
+void aprs_qsy(void) { rad_set_freq(aprs_freq()); rad_mode_set(MIF_FM); rad_say("APRS: %u Hz FM", aprs_freq()); }
 int aprs_my_pos(int32_t *lat, int32_t *lon) { *lat = A.lat; *lon = A.lon; return A.have_pos; }
 
 /* ---------------------------------------------------------------- my position: EV_GPS */
@@ -323,9 +380,13 @@ static void take(uint32_t now)
         uint32_t utc = api_utc_get(&u) ? u.unix_s : 0;
         aprs_rx_taken++;
         if (h.src == SRC_APRS) {
+            if (!aprs_on_freq()) continue;
             char at[10], ai[6];
             if (ax25_decode(h.f, h.n, &a)) continue;
-            if (aprs_db_frame(&a, now, utc, SRC_APRS, at, ai) >= 0 && at[0]) ack(at, ai);
+            uint32_t old_messages=aprs_db.msg_seq;
+            int station=aprs_db_frame(&a, now, utc, SRC_APRS, at, ai);
+            if (station>=0 && at[0]) ack(at, ai);
+            aprsv_notice_receive(station,old_messages!=aprs_db.msg_seq);
             { int m = aprs_db.nmsg - 1; if (at[0] && m >= 0) rad_say("APRS message from %s: %s", aprs_db.msg[m].from, aprs_db.msg[m].text); }
         } else if (h.src == SRC_DSTAR && h.n == DSTAR_HDR_BYTES) {
             struct dstar_hdr d; char path[40];
@@ -344,12 +405,24 @@ static void take(uint32_t now)
 }
 static void rx_control(void)
 {
-    int want = aprs_cfg.on && rad_on && rad_mode == MIF_FM && !dgv_running && !ts_active() && ui_cur != SC_DIGI;
+    /* Presets must not suppress the optional legacy D-PRS monitor. */
+    int watch_dprs=aprs_cfg.dprs && !bound_hz && rad_on && rad_mode==MIF_FM;
+    int want = aprs_cfg.on && (aprs_on_freq() || watch_dprs) && !dgv_running && !ts_active() && ui_cur != SC_DIGI;
     struct aprs_rx_status s;
+#if BI_OWNER_BENCH
+    int dv=rad_on && !dgv_running && !ts_active() && ui_cur!=SC_DIGI && !fdvw_running()
+        ? owner_dv_selected() : VOFF;
+    if(av_active()){dv=VOFF;want=0;}
+    int share=want;
+    want |= dv!=0;
+#endif
     int on = aprs_rx_status(&s);
     if (want && (!on || s.dstar != (aprs_cfg.dprs != 0))) {
         if (aprs_rx_start(aprs_cfg.dprs) == 0) A.rx_on = 1;
     } else if (!want && on) { aprs_rx_stop(); A.rx_on = 0; }
+#if BI_OWNER_BENCH
+    ov_request(dv && aprs_rx_status(&s)?dv:VOFF,rad_hz,&dv_cfg,share);
+#endif
 }
 static void beacon_timer(uint32_t now)
 {
@@ -373,7 +446,8 @@ void *volatile const aprs_test_entries[] = { (void *)aprs_dump, (void *)aprs_rx_
 void aprs_poll(uint32_t now)
 {
     if (!A.asked) { A.asked = 1; fixed_pos(); me_changed(); (void)aprs_test_entries[0]; }
-    request_step(now);
+
+    if (bi_aprs_status==1 && now-freq_requested>2500u) { bi_aprs_status=3; rad_ui_mark(); }
     take(now);
     tx_step(now);
     if (now - A.t_poll < 250u) return;
@@ -397,7 +471,7 @@ const char *aprs_m_name(int k) { return k >= 0 && k < M_N ? m_name[k] : "?"; }
 int aprs_m_kind(int k) { return k >= 0 && k < M_N ? m_kind[k] : 4; }
 int aprs_m_enum_n(int k)
 {
-    switch (k) { case M_SYM: return NE(sym_tab); case M_PATH: return NE(path_tab); case M_EVERY: return NE(every_tab); case M_POS: return 2; case M_FREQ: return NE(freq_tab); default: return 2; }
+    switch (k) { case M_SYM: return NE(sym_tab); case M_PATH: return NE(path_tab); case M_EVERY: return NE(every_tab); case M_POS: return 2; case M_FREQ: return NE(freq_name); default: return 2; }
 }
 int aprs_m_get(int k)
 {
@@ -416,7 +490,7 @@ void aprs_m_put(int k, int v)
     case M_PATH: aprs_cfg.path = v % NE(path_tab); put_int("aprspath", aprs_cfg.path); break;
     case M_EVERY: aprs_cfg.every = v % NE(every_tab); put_int("aprsint", aprs_cfg.every); break;
     case M_POS: aprs_cfg.pos = v != 0; put_int("aprspos", aprs_cfg.pos); fixed_pos(); me_changed(); break;
-    case M_FREQ: aprs_cfg.freq = v % NE(freq_tab); put_int("aprsfreq", aprs_cfg.freq); break;
+    case M_FREQ: if ((unsigned)v<NE(freq_tab)) freq_commit((unsigned)v); break;
     case M_DPRS: aprs_cfg.dprs = v != 0; put_int("dprs", aprs_cfg.dprs); break;
     default: break;
     }
@@ -428,7 +502,16 @@ void aprs_m_label(int k, int v, char *o, int cap)
     case M_PATH: snprintf_(o, cap, "%s", path_tab[v % NE(path_tab)][0] ? path_tab[v % NE(path_tab)] : "(none, direct)"); return;
     case M_EVERY: { int e = every_tab[v % NE(every_tab)]; if (e < 0) snprintf_(o, cap, "smart beaconing (GPS)"); else if (!e) snprintf_(o, cap, "manual (BCN key)"); else snprintf_(o, cap, "every %d min", e); return; }
     case M_POS: snprintf_(o, cap, "%s", v ? "fixed (below)" : "GPS (MENU > Time > GPS on)"); return;
-    case M_FREQ: snprintf_(o, cap, "%s MHz", freq_name[v % NE(freq_tab)]); return;
+    case M_FREQ: {
+        if ((unsigned)v>=NE(freq_name)) { o[0]=0; return; }
+        const char *name=freq_name[v][!!bi_zh];
+        uint32_t f=v<NE(freq_tab)?freq_tab[v]:v==NE(freq_tab)?bound_hz:
+                   rad_on && rad_mode==MIF_FM && o705_rx_ok(rad_hz)?rad_hz:0;
+        const char *sep=ui_cur==SC_CHOICE?"|":"  ";
+        if (!f) snprintf_(o,cap,"%s%s%s",name,sep,v==NE(freq_tab)?(bi_zh?"输入 MHz":"Enter MHz"):(bi_zh?"请先切换到 FM":"Select FM first"));
+        else if (f%1000) snprintf_(o,cap,"%s%s%u.%06u MHz",name,sep,f/1000000u,f%1000000u);
+        else snprintf_(o,cap,"%s%s%u.%03u MHz",name,sep,f/1000000u,f/1000u%1000u);
+        return; }
     default: snprintf_(o, cap, "%s", v ? "ON" : "off"); return;
     }
 }
@@ -479,8 +562,8 @@ void aprs_m_act(int k)
         return;
     case M_BCN: aprs_beacon_now(); return;
     case M_DBCN: aprs_dprs_now(); return;
-    case M_SCR: ui_go(SC_APRS); return;
-    case M_MAP: ui_go(SC_MAP); return;
+    case M_SCR: aprsv_open(0); return;
+    case M_MAP: aprsv_open(5); return;
     default: return;
     }
 }
@@ -491,4 +574,27 @@ void aprs_m_ro(int k, char *o, int cap)
     aprs_rx_status(&s);
     snprintf_(o, cap, "%s, %u frames (%u FCS bad), %u stations%s, TX %u", s.on ? "receiving" : aprs_cfg.on ? "waiting (FM, no DIGI)" : "off", s.frames, s.crc_bad,
               (unsigned)aprs_db.nst, s.dstar ? ", D-STAR on" : "", aprs_tx_frames);
+}
+
+
+int aprs_map_course(void)
+{
+    return !aprs_cfg.pos && A.gps_ok && A.have_pos && ms_now()-A.t_gps<10000u &&
+           A.course>=0 && A.course<360 ? A.course : -1;
+}
+int aprs_mode_select(int mode)
+{
+    if (mode<0 || mode>2 || (mode==2 && (!TX_BUILD || !rad_tx_en))) return 0;
+    if (mode && (!rad_on || rad_mode!=MIF_FM || rad_hz<30000 || rad_hz>470000000)) return 0;
+    aprs_m_put(M_TX,mode==2);
+    aprs_m_put(M_ON,mode!=0);
+    return 1;
+}
+int aprs_auto_toggle(void)
+{
+    static int previous;
+    if (!TX_BUILD || !rad_tx_en || !aprs_cfg.on || !aprs_cfg.tx) return 0;
+    if (aprs_cfg.every) { previous=aprs_cfg.every; aprs_m_put(M_EVERY,0); }
+    else aprs_m_put(M_EVERY,previous?previous:1);
+    return 1;
 }

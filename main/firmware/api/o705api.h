@@ -223,6 +223,7 @@ struct o705_set_freq   { uint8_t vfo; uint8_t rsv[3]; uint32_t hz; } __attribute
 struct o705_set_mode   { uint8_t mode; uint8_t filter; uint8_t rsv[2]; } __attribute__((packed));              /* filter 1..3 = FIL1..FIL3; 0.9: rsv[0] = vfo as
                                                                                                                   * o705_set_freq (1 = the unselected VFO), rsv[1] = 0 */
 struct o705_set_pbt    { uint16_t width_hz; int16_t shift_hz; } __attribute__((packed));
+#include "pbt45.h"
 struct o705_stream_open{ uint8_t kind; uint8_t ring_id; uint8_t format; uint8_t rsv; uint32_t rate; } __attribute__((packed));
 /* scope (M1.5): STREAM_OPEN kind O705_STREAM_SCOPE, ring_id O705_RING_SCOPE, format O705_SCOPE_FMT_240, rate = frames a second
  * (10 / 20 / 30); a second STREAM_OPEN while open changes the rate. ESTATE while RX is not running (the stream closes by itself
@@ -233,8 +234,12 @@ struct o705_stream_open{ uint8_t kind; uint8_t ring_id; uint8_t format; uint8_t 
 #define O705_SCOPE_BINS     240u
 #define O705_SCOPE_SLOTS    8u
 struct o705_scope_cfg  { uint8_t span; uint8_t avg; uint8_t rsv[2]; } __attribute__((packed));
-/* span: 0..3 = 48 / 24 / 12 / 6 kHz, 4..8 = the wide path (240 bins over fs: 204.8 k / 512 k / 1.024 M / 3.072 M / 6.4512 MHz);
- * above 25 MHz the RT-core refuses codes above 5 (ERANGE: the IF window is ~1 MHz, SM p76). avg 0..8 (the DSP's averaging). */
+/* Full width across the 240 bins. 0..3: 48 / 24 / 12 / 6 kHz. 4..8: 100 / 250 / 500 kHz / 1 / 2 MHz.
+ * The full span is a display window. RF/IF edges depend on the band and
+ * the tuning point. Code 8 uses the separate 6.4512 MS/s scope DDC. */
+static inline int o705_scope_limit(uint32_t hz) {
+    (void)hz; return 8;
+}
 struct o705_scope_frame{ uint32_t seq; uint8_t span; uint8_t flags; uint16_t nbins; uint8_t bins[O705_SCOPE_BINS]; } __attribute__((packed));
 /* bins: 8 bit, (dBFS + 160) x 2, lower frequency first, bin 120 = the dial; flags bit 0 ADC overload, bit 1 averaging (the DSP's) */
 /* CW keyer (M1.5, docs/CW_KEYER.md): the keyer core runs in the RT-core (KEY jack AN4 / AN5); practice = side tone only, NEVER a
@@ -596,6 +601,36 @@ static inline int o705_notxf_if_of(uint32_t hz) { return hz >= O705_NOTXF_IF_LO_
 #define O705_RX_GAP_HI_HZ 400000000u        /* the first receivable Hz above it */
 #define O705_RX_HI_HZ     470000000u
 static inline int o705_rx_ok(uint32_t hz) { return hz >= O705_RX_LO_HZ && hz <= O705_RX_HI_HZ && (hz <= O705_RX_GAP_LO_HZ || hz >= O705_RX_GAP_HI_HZ); }
+/* Owner USB bench only. Keep the original validity and clamps for TX,
+ * saved settings, memories, APRS and transverters. A dial request never
+ * proves reception. A zero Hz VFO is the existing "absent" sentinel. */
+#if BI_USB_ONESHOT && BI_OWNER_BENCH && BI_ATV_IF_LAB
+#define O705_RX_BENCH 1
+#define O705_DIAL_MIN 1u
+#define O705_DIAL_MAX 999999999u
+static inline int o705_dial_ok(uint32_t hz)
+{ return hz >= O705_DIAL_MIN && hz <= O705_DIAL_MAX; }
+static inline uint32_t o705_listen_clamp(int64_t hz)
+{ return hz < 1 ? 1u : hz > (int64_t)O705_DIAL_MAX ? O705_DIAL_MAX : (uint32_t)hz; }
+/* Stock FC02 computes LO = floor(RF/MHz) + 39.35 MHz. Its divider
+ * table uses x20 until 439.35 MHz LO, x10 above. Never request an
+ * impossible VCO. No probe on the wire is possible there with stock sub. */
+static inline int o705_sub_plan(uint32_t hz)
+{ return hz && (hz < 230000000u || (hz >= 400000000u && hz < 499000000u)); }
+static inline uint32_t o705_filter_hz(uint32_t hz)
+{
+    if (hz < O705_RX_LO_HZ) return O705_RX_LO_HZ;
+    if (hz > O705_RX_HI_HZ) return O705_RX_HI_HZ;
+    if (hz > O705_RX_GAP_LO_HZ && hz < O705_RX_GAP_HI_HZ) return O705_RX_GAP_LO_HZ;
+    return hz;
+}
+#else
+#define O705_RX_BENCH 0
+#define O705_DIAL_MIN O705_RX_LO_HZ
+#define O705_DIAL_MAX O705_RX_HI_HZ
+#define o705_dial_ok o705_rx_ok
+#define o705_listen_clamp o705_rx_clamp
+#endif
 /* 20261220 (owner: P.AMP must not be usable at the lowest frequencies; docs/SMETER_CAL.md "P.AMP lockout"): below this DIAL frequency
  * P.AMP1 / P.AMP2 LOSE signal (HP 8642B sweep out/smcal_prelf.txt: PRE1 -11.7 dB @40 kHz ... -2.0 @80k, +0.5 @90k, +1.9 @100k; PRE2
  * -10.3 @40k, -0.4 @80k, +4.5 @100k). The RT-core refuses SET_PREAMP 1/2 below it (O705_EDENIED; CI-V 16 02 01/02 -> FA) and switches

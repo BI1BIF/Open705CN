@@ -54,3 +54,7 @@ int hmi_init(void)
                BL_LEVEL, sub_err(r));
     return 0;
 }
+
+/* In mode changes the stock controller loses command registers.
+ * Restore the live application state, not a fixed guessed LED state. */
+int hmi_restore_b02(void) { return b02_send(b02); }

@@ -1,28 +1,16 @@
-# L1 Analog: the needle meter beside the receiver's value chips, a scope strip below (a home screen: MENU > Display > Home screen)
-# 20261222v96 (owner 2026-12-22: ANALOG and DUAL restyled as SCOPE): MAIN's header pixel for pixel (status row, the 1 Hz frequency in groups -
-# amber MHz = BAND sheet, hold = direct entry - and the mode / filter chips) instead of the dense status text and the VFO / step / RIT labels;
-# value chips AGC / P.AMP; the TX key (tap = transmit in the receiver's mode / back to receive, hold 1 s = TUNE) and the XVTR key; home's
-# message row and scale labels; no key row (the physical MENU key is below the screen)
+# Built-in receiver. Touch rectangles match the rows drawn by bi.c.
 screen ANALOG
-label  utc    4   0   90  22 bind=utc fg=dim font=small
-label  vin    250 0   70  22 bind=vin fg=dim align=r tap=meter.sel:6 font=small
-label  txpwr  322 0   60  22 bind=txpwr fg=dim align=r font=small
-label  batt   384 0   88  22 bind=batt fg=dim align=r font=small
-freq   f      8   22  324 52 bind=freq.main style=groups tap=sheet:BAND hold=freq.entry
-key    mode   336 26  64  44 text= bind=mode bg=sel bd=none style=chip tap=sheet:MODE
-key    fil    404 26  64  44 text= bind=filter.w bg=sel bd=none style=chip tap=sheet:FILTER
-# the needle meter (tap = the next meter, hold = BAR / NEEDLE elsewhere); the chips to its right on the header's chip columns
-needle n      8   78  290 98
-key    agc    336 80  64  44 text= bind=agc.v bg=sel bd=none style=chip tap=agc.next hold=agc.off
-key    pamp   404 80  64  44 text= bind=pamp.v on=pamp bg=sel bd=none style=chip tap=pre hold=att
-label  tx     336 130 64  44 bind=tx tap=tx hold=tune font=label
-key    xvtr   404 130 64  44 text=XVTR bg=sel bd=none style=chip tap=screen:XVTR font=label
-# home's message row (SPLIT / RIT / XFC / RDS left, the message right), the scope strip and home's scale labels
-label  vfo    8   178 200 13 bind=rds:0 fg=accent font=small
-label  msg    208 178 264 13 bind=rds:1 fg=accent align=r font=small
-scope  sc     0   192 480 66 spec=30
-label  t0     2   258 90  14 bind=scope.tick:0 fg=dim font=small
-label  t1     75  258 90  14 bind=scope.tick:1 fg=dim align=c font=small
-label  t2     195 258 90  14 bind=scope.tick:2 fg=accent align=c font=small
-label  t3     315 258 90  14 bind=scope.tick:3 fg=dim align=c font=small
-label  t4     388 258 90  14 bind=scope.tick:4 fg=dim align=r font=small
+label  top    0   0  480 24 bind=utc
+label  vin  341   0   74 24 bind=vin tap=meter.sel:6
+label  sat  277   0   27 24 text=GPS tap=screen:GPS
+needle n      0  24  206 86 tap=meter.next hold=meter.next
+key    mode 211  24   68 27 bind=mode tap=sheet:MODE
+key    fil  281  24   68 27 bind=filter.w tap=sheet:FILTER
+key    vfo  374  24  106 27 bind=vfo tap=vfo.swap
+freq   f    211  51  269 53 bind=freq.main style=groups tap=sheet:BAND hold=freq.entry
+key    pamp    2 243  116 27 bind=pamp.v tap=pre hold=att
+key    agc   122 243  116 27 bind=agc.v tap=agc.next hold=agc.off
+key    span  242 243  116 27 bind=span.v tap=span.next hold=scope.speed
+key    view  362 243  116 27 bind=view.v tap=scope.3d hold=ref.next
+label  info   0 110  480 21 bind=rds:0
+scope  sc     0 131  480 110 spec=68

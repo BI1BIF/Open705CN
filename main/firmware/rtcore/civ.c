@@ -465,6 +465,7 @@ static int x_cmd(struct ext_sess *s, uint8_t from, const uint8_t *d, int dn, uin
           if (v < 0 || app_civ_xv_rf_to_if((uint64_t)v, &i) || set_freq(s, (long)i) != O705_OK) return 0; }
         ok_(s, from); return 1;
     case CIV_X_FREQMODE:
+        if (!XVTR_ENABLED) return 0;
         if (dn == 1) { r[2] = civ_cfg.xvrf; reply(s, from, r, 3); return 1; }
         if (dn != 2 || d[1] > 1 || rkey_putn(s, "civxvrf", d[1])) return 0;
         ok_(s, from); return 1;

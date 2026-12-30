@@ -2576,7 +2576,7 @@ def t_region_menu():
         ok(j is not None, "choice rows %r" % rc, bad)
         if j is not None: U.tap(s, *U.list_row(j)); U.tap(s, *U.CHOICE_OK)
         s.run_for(0.5)
-    U.menu_key(s); U.tap(s, *U.MENU_TILE[2])
+    U.menu_key(s); U.menu_group(s, 2)
     k, row = find_row()
     ok(row == "Band plan IARU R1 (Europe, Africa)" and i32(s, "rad_tx_reg") == 1 and sget(p, "region") == "region=1", "default row %r reg %d key %s" % (row, i32(s, "rad_tx_reg"), sget(p, "region")), bad)
     for pre, n in (("IARU R2", 2), ("IARU R3", 3), ("Japan", 4), ("IARU R1", 1)):
@@ -2613,7 +2613,7 @@ def t_region_family():
         for hz, want in ((3640000, 1 if reg == 4 else 0), (3670000, 0)):
             t = C.cmd(s, "tx class %d" % hz); ok("class %d at %d Hz" % (want, hz) in t, "%s: tx class %d: %r (want %d)" % (fam, hz, t[-120:], want), bad)
             ok(s.m.call("rad_tx_class", hz) == want, "%s: rad_tx_class(%d) = %d (want %d)" % (fam, hz, s.m.call("rad_tx_class", hz), want), bad)
-        U.menu_key(s); U.tap(s, *U.MENU_TILE[2])
+        U.menu_key(s); U.menu_group(s, 2)
         k, row = find_row(s)
         ok(row == row_want, "%s: default row %r" % (fam, row), bad)
         if fam == "JA" and k is not None:
@@ -2635,7 +2635,7 @@ def t_send_menu():
     import uirig as U
     s, p = session(); bad = []; b = s.board
     b.pins[(5, 5)] = 0
-    U.menu_key(s); U.tap(s, *U.MENU_TILE[2])
+    U.menu_key(s); U.menu_group(s, 2)
     found = {}
     for _ in range(10):
         r = U.rows(s)

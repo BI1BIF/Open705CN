@@ -8,6 +8,8 @@
  * refused; there is no EEPROM, QSPI or charger write message - settings reach the EEPROM only through the store's
  * SETTINGS_PUT path (eepcfg.c). A malformed or unknown message gets its ACK (EINVAL / EUNKNOWN) and nothing else. */
 #include "rt.h"
+int bi_pref_get(char *kv, int cap);
+int bi_pref_put(const char *kv);
 #include "api.h"
 #include "lcd.h"
 #include "subcpu.h"
@@ -112,24 +114,69 @@ static int h_hello(struct cmd *c)
     put(c->port, O705_EV_HELLO, &me, sizeof me);
     return (h->api_version >> 8) == O705API_VERSION_MAJOR ? O705_OK : O705_EVERSION;
 }
-static int h_caps(struct cmd *c)
+static int send_caps(struct api_port *port)
 {
     struct o705_caps k;
     k.rx_lo_hz = RX_HZ_MIN; k.rx_hi_hz = RX_HZ_MAX;
-    k.flags = O705_CAP_RX | (eepcfg_active() ? O705_CAP_EEPCFG : 0u) | O705_CAP_SCOPE | O705_CAP_PANEL | O705_CAP_CW | (TX_BUILD ? O705_CAP_TX : 0u)
+#if BI_OWNER_BENCH
+    int local_tx=port==&api_app && owner_tx_profile();
+#else
+    int local_tx=TX_BUILD && boot_path==BOOT_LEGACY_RIG;
+#endif
+    k.flags = O705_CAP_RX | (eepcfg_active() ? O705_CAP_EEPCFG : 0u) | O705_CAP_SCOPE | O705_CAP_PANEL | O705_CAP_CW | (local_tx ? O705_CAP_TX : 0u)
             | (rx_caps_bits() >= 0 && (rx_caps_bits() & 0x80) ? O705_CAP_STONE : 0u)    /* (STONE: known once RX runs: ask CAPS again) */
             | iq_cap_flags();                                                       /* M3: O705_CAP_IQ (rtcore/iq.c) */
     k.api_version = O705API_VERSION; k.n_streams = 1; k.rsv = 0;
-    put(c->port, O705_EV_CAPS, &k, sizeof k);
+    return put(port, O705_EV_CAPS, &k, sizeof k);
+}
+static int h_caps(struct cmd *c)
+{
+    (void)send_caps(c->port);
     return O705_OK;
 }
 static int h_ping(struct cmd *c) { (void)c; return O705_OK; }
+#if BI_OWNER_BENCH
+/* Two scan pages, separate from the CPU-only write-back canvas and
+ * O705_LCD_BACK. MMU maps both scan pages strongly ordered. Never point
+ * VDC5 at the cached application page. No change to the boot framebuffer. */
+#define TV_SCAN_ADDR 0x20980000u
+#define TV_SCAN_BYTES (O705_LCD_W*O705_LCD_H*2u)
+_Static_assert(O705_LCD_BACK+TV_SCAN_BYTES<=TV_SCAN_ADDR &&
+               TV_SCAN_ADDR+TV_SCAN_BYTES<=0x209e0000u,"LCD reservation");
+extern int av_active(void);
+extern int atv_inhibit(void);
+static unsigned tv_second, tv_defer, tv_scan_at;
+static void tv_scan(int active)
+{
+    /* Coalesce rapid menu/input redraws until the previous address has
+       had a complete panel refresh to latch. Never wait in the RX loop. */
+    if(active && tv_scan_at && ms_now()-tv_scan_at<35u){tv_defer=1;return;}
+    unsigned alt=active && !tv_second;
+    uint32_t target=alt?TV_SCAN_ADDR:LCD_FB_ADDR;
+    uint32_t *dst=(uint32_t*)target;
+    const uint32_t *src=(const uint32_t*)O705_LCD_BACK;
+    for(unsigned i=0;i<TV_SCAN_BYTES/4;i++)dst[i]=src[i];
+    __asm__ volatile("dsb sy":::"memory");
+    lcd_scan_from(target); /* driver latches GR2_FLM2 on vertical sync */
+    tv_scan_at=active?ms_now():0;
+    tv_defer=0;tv_second=alt;
+    wdt_feed();
+}
+#endif
 static int h_lcd_flip(struct cmd *c)
 {
     const struct o705_lcd_flip *f = (const void *)c->p;
     const uint32_t *src; uint32_t *dst;
     if (!f->w || !f->h || f->x >= O705_LCD_W || f->y >= O705_LCD_H || f->w > O705_LCD_W - f->x || f->h > O705_LCD_H - f->y) return O705_EINVAL;
     if (!hmi_lcd_ok) return O705_EIO;
+#if BI_OWNER_BENCH
+    int tv=av_active() && atv_inhibit();
+    if(tv || tv_second || tv_defer){
+        tv_scan(tv);
+        return O705_OK;
+    }
+    tv_scan_at=0;
+#endif
     for (unsigned y = f->y; y < (unsigned)f->y + f->h; y++) {
         unsigned x0 = f->x & ~1u, x1 = ((unsigned)f->x + f->w + 1u) & ~1u;             /* whole 32-bit words: 2 pixels */
         if (x1 > O705_LCD_W) x1 = O705_LCD_W;
@@ -140,13 +187,34 @@ static int h_lcd_flip(struct cmd *c)
     if (((f->y + f->h) & 15u) == 0) wdt_feed();
     return O705_OK;
 }
+#if BI_OWNER
+/* POWER_OFF ends the polling loop, so there is no later LCD_FLIP
+   command to consume. Present exactly the normal API backbuffer. */
+extern void app_power_page(int run,int network,int memories);
+void owner_power_page(int run,int network,int memories)
+{
+    struct o705_lcd_flip f={0,0,O705_LCD_W,O705_LCD_H};
+    struct cmd c={.p=(const void *)&f};
+    if (!hmi_lcd_ok) return;
+    app_power_page(run,network,memories);
+    h_lcd_flip(&c);
+}
+int idle_bl_level=60;                     /* matches hmi_init, updated after a successful sub_tx */
+#endif
 static int h_backlight(struct cmd *c)
 {
     const struct o705_set_u8 *v = (const void *)c->p;
     if (v->v > 100) return O705_EINVAL;
     if (!hmi_sub_ok) return O705_EIO;
+#if BI_OWNER
+    if (sub_link_dead() || sub_backlight(v->v)!=SUB_OK) return O705_EIO;
+    tx_bl_level=v->v;                     /* zero switches off the PWM, not LCD_PWS or touch */
+    idle_bl_level=v->v;
+    return O705_OK;
+#else
     tx_bl_level = v->v ? v->v : 1;
     return sub_backlight(v->v ? v->v : 1) == SUB_OK ? O705_OK : O705_EIO;          /* (0 would be dark: the lowest level is 1) */
+#endif
 }
 static int h_led(struct cmd *c)
 {
@@ -158,6 +226,10 @@ static int h_led(struct cmd *c)
 }
 static int h_reboot_bl(struct cmd *c)
 {
+    if (boot_path == BOOT_DUAL) {
+        int d = 0;
+        if (rx_command(O705_MSG_RX_STOP, 0, 0, &d) != O705_OK) return O705_EIO;
+    }
     ack(c->port, c->seq, O705_OK, 0);
     state_flush();                                  /* 20261221v85: the operating state + every pending setting written first (power.c) */
     log_printf("REBOOT_BL: watchdog reset into the bootloader (POWER held 2 s: restart)");
@@ -168,6 +240,12 @@ static int h_reboot_bl(struct cmd *c)
 static int h_tx(struct cmd *c)                                                    /* M2: rtcore/tx.c (TX_BUILD=0: the M1 refusals, BAN) */
 {
     const struct o705_hdr *h = (const void *)(c->p - sizeof(struct o705_hdr));
+#if BI_OWNER_BENCH
+    if (c->port!=&api_app && h->type!=O705_MSG_TX_ABORT) {
+        c->detail=O705_TXR_BAN;
+        return O705_EDENIED;
+    }
+#endif
     int r = ext_tx_gate(c->port, h->type, c->p, &c->detail);                     /* M4: TX ownership (every port, the app's too) */
     if (r >= 0) return r;
     r = tx_command(h->type, c->p, c->n, &c->detail);
@@ -195,7 +273,7 @@ int rt_setting_get(struct o705_setting *sp)            /* 20261223v04: SETTINGS_
     if (vfo_setting(s.kv, 0, s.kv, O705_SETTING_MAX) > 0) { *sp = s; return O705_OK; }  /* 0.9: "vfo" (read only) */
     if (memch_setting(s.kv, 0, s.kv, O705_SETTING_MAX) > 0) { *sp = s; return O705_OK; }   /* 20261225: mem<NN> / memsel / memstat (memch.c) */
     if (civ_cfg_get(s.kv, O705_SETTING_MAX)) { *sp = s; return O705_OK; }        /* 20261223v04: civaddr / civtrv / civecho / btecho / civxvrf (civ.c, the live values) */
-    if (wlancfg_get(s.kv, O705_SETTING_MAX) || btcfg_get(s.kv, O705_SETTING_MAX) || utc_cfg_get(s.kv, O705_SETTING_MAX) || spot_cfg_get(s.kv, O705_SETTING_MAX) || ota_get(s.kv, O705_SETTING_MAX) || rec_get(s.kv, O705_SETTING_MAX)) {   /* (20261224: otalist, otarel<n>, otastat .. live) */     /* (20261218: timestat .., spotstat) M4: wlanpass / btpin masked "***", wlanstat / btstat live */
+    if (bi_pref_get(s.kv, O705_SETTING_MAX) || wlancfg_get(s.kv, O705_SETTING_MAX) || btcfg_get(s.kv, O705_SETTING_MAX) || utc_cfg_get(s.kv, O705_SETTING_MAX) || spot_cfg_get(s.kv, O705_SETTING_MAX) || ota_get(s.kv, O705_SETTING_MAX) || rec_get(s.kv, O705_SETTING_MAX)) {   /* (20261224: otalist, otarel<n>, otastat .. live) */     /* (20261218: timestat .., spotstat) M4: wlanpass / btpin masked "***", wlanstat / btstat live */
         s.kv[O705_SETTING_MAX - 1] = 0; *sp = s; return O705_OK;
     }
     r = eepcfg_get(&s);
@@ -260,7 +338,30 @@ int rt_setting_put(const char *kv, int *detail)        /* 20261223v04: SETTINGS_
     if (r == O705_OK && q->kv[0] == 'm' && q->kv[1] == 'i' && q->kv[2] == 'c' && q->kv[3] == 'u' && q->kv[4] == 'd' && q->kv[5] == '=') { extern void mickey_cfg(const char *v); mickey_cfg(q->kv + 6); }   /* 20261225: HM-243 UP/DN speed */
     return r;
 }
-static int h_settings_put(struct cmd *c) { return rt_setting_put((const char *)c->p, &c->detail); }
+static int h_settings_put(struct cmd *c)
+{
+    const char *p = (const char *)c->p;
+    if (c->port == &api_app && c->n == O705_SETTING_MAX && !p[c->n-1]) {
+#if BI_OWNER
+    #if BI_OWNER_BENCH
+    /* A command, not a setting. No import or remote client can set this. */
+    if (streq(p,"bimic=1") || streq(p,"bimic=0")) return owner_tx_switch(p[6]=='1');
+#endif
+    if (streq(p,"bisync=1")) return owner_capture();
+#endif
+        int r = bi_pref_put(p);
+        if (r) return r > 0 ? O705_OK : -r;
+    }
+    return rt_setting_put(p, &c->detail);
+}
+#include "hf45.inc"
+static int h_tap45(struct cmd *c)
+{
+    extern int rx_tap45(unsigned,unsigned);
+    const struct o705_beep *b=(const void *)c->p;
+    if(c->port!=&api_app)return O705_ENOTIMPL;
+    return rx_tap45(b->hz,b->ms);
+}
 static int h_notimpl(struct cmd *c) { (void)c; return O705_ENOTIMPL; }
 static int h_power_off(struct cmd *c)
 {
@@ -330,7 +431,7 @@ static const struct { uint16_t type, len; handler fn; } table[] = {
     { O705_MSG_LCD_FLIP, sizeof(struct o705_lcd_flip), h_lcd_flip },
     { O705_MSG_BACKLIGHT, 4, h_backlight },
     { O705_MSG_LED, sizeof(struct o705_led), h_led },
-    { O705_MSG_BEEP, sizeof(struct o705_beep), h_notimpl },
+    { O705_MSG_BEEP, sizeof(struct o705_beep), h_tap45 },
     { O705_MSG_ACCEL, sizeof(struct o705_set_u8), h_accel },                       /* 20261220: rtcore/accel.c */
     { O705_MSG_GNSS, sizeof(struct o705_set_u8), h_gnss },                         /* 20261220: rtcore/gps_inc.c */
     { O705_MSG_POWER_OFF, 0, h_power_off },                                         /* v08: deep standby (no charger manager yet) */
@@ -405,7 +506,7 @@ static void port_poll(struct api_port *p, int max)
              * not applied: only the newest is tuned (a fast dial never queues retunes behind one another) */
             const struct o705_hdr *h = (const void *)m, *nx;
             const struct o705_set_freq *f = (const void *)(m + sizeof *h);
-            if (n == (int)(sizeof *h + sizeof *f) && h->type == O705_MSG_SET_FREQ && f->vfo == 0 && o705_rx_ok(f->hz) && rt_peer_major[port_no(p)] == O705API_VERSION_MAJOR
+            if (n == (int)(sizeof *h + sizeof *f) && h->type == O705_MSG_SET_FREQ && f->vfo == 0 && o705_dial_ok(f->hz) && rt_peer_major[port_no(p)] == O705API_VERSION_MAJOR
                 && (nx = o705_ring_peek(p->cmd)) != 0 && nx->type == O705_MSG_SET_FREQ && nx->len == h->len && ((const uint8_t *)(nx + 1))[0] == 0) {
                 rt_cmds++; rt_freq_coalesced++; ack(p, h->seq, O705_OK, 0); continue;
             }
@@ -418,7 +519,7 @@ static void port_poll(struct api_port *p, int max)
     }
 }
 
-static int boot_sent_after_confirm;
+static int boot_sent_after_services;
 void rtcore_init(void)
 {
     api_rings_init();
@@ -454,18 +555,30 @@ void rtcore_poll(void)
     rt_passes++;                            /* 20261218: the hang detector (tick.c) */
     irq_watch();                            /* (v19) the 1 kHz interrupt still running? (tick.c) */
     wdt_feed();
+#if BI_FIELD31 && BI_OWNER_BENCH
+    /* Both initial requests can precede the trial receipt. Notify only
+     * the local application after proof. Retry a full event ring. This
+     * does not arm TX, grant USB control or change the external API. */
+    extern uint32_t trial31_phase;
+    static int trial_caps_sent;
+    if (!trial_caps_sent && trial31_phase==3)
+        trial_caps_sent=send_caps(&api_app);
+#endif
     api_clock_ms = ms_now();
     PROF(RT_P_INPUT, input_poll(); cw_sample(); tx_cw_pump());             /* v12: CW key words of a keyed CW transmission */
     PROF(RT_P_PORTS, port_poll(&api_app, 8); port_poll(&api_aux, 8));
+#if BI_OWNER_BENCH
+    if(tv_defer && hmi_lcd_ok)tv_scan(av_active() && atv_inhibit());
+#endif
     { extern void sd_poll(void); sd_poll(); }                              /* v91: SD card pulled / pushed in while running (rtcore/sd.c) */
     PROF(RT_P_CONSOLE, console_poll());
-    { static uint8_t cal_pre; if (!cal_pre && boot_confirmed()) { extern const uint8_t *cal_get(void); cal_pre = 1; (void)cal_get(); } }   /* 20261219: ICOM's calibration block read ONCE right after confirm(), on its own pass - never inside the first settings commit's step (its ~20 ms I2C read made eepcfg_poll take 27 ms when a commit came before the receiver had read it: fw-settings) */
+    { static uint8_t cal_pre; if (!cal_pre && boot_services_ready()) { extern const uint8_t *cal_get(void); cal_pre = 1; (void)cal_get(); } }   /* 20261219: ICOM's calibration block read ONCE right after confirm(), on its own pass - never inside the first settings commit's step (its ~20 ms I2C read made eepcfg_poll take 27 ms when a commit came before the receiver had read it: fw-settings) */
     eepcfg_poll();                                                          /* 20261216v03: settings commit deferred while keyed */
     PROF(RT_P_WLAN, wlansvc_poll());                                       /* M4 WP-C: WLAN station + TCP port (its session is polled by ext_poll) */
     PROF(RT_P_BT, btsvc_poll());                                           /* M4 BT: Bluetooth SPP data link = a CI-V session (polled by ext_poll) */
     PROF(RT_P_EXT, ext_poll());                                            /* M4: external API / CI-V sessions */
     tx_ka_hook();                                                          /* 20261216v01: the FD 31 keep-alive if due (keyed only) between the M4 services and the rest */
-    if (!boot_sent_after_confirm && boot_confirmed()) { if (rtcore_boot_event()) boot_sent_after_confirm = 1; }      /* (ring full: again next pass) */
+    if (!boot_sent_after_services && boot_services_ready()) { if (rtcore_boot_event()) boot_sent_after_services = 1; }      /* (ring full: again next pass) */
     if (!tx_rx_busy()) PROF(RT_P_RX, rx_poll());                           /* M2: the transmitter has the IF-DSP while it holds it */
     vfo_poll();                                                            /* 0.9: RIT / XFC retune (not while keyed), EV_VFO */
     PROF(RT_P_TX, tx_poll());
@@ -473,6 +586,6 @@ void rtcore_poll(void)
     { extern void mickey_poll(void); mickey_poll(); }                    /* 20261225: the HM-243 keys A / B / UP / DN (AN6 ladder) */
     PROF(RT_P_POWER, power_poll());
     dvdsp_poll();                                                          /* 20261219v02: a BUSY reply of the DV-DSP, its reset by a receiver restart */
-    PROF(RT_P_IQ, { iq_poll(); iqw_poll(); datv_poll(); vplay_poll(); apath_poll(); }); PROF(RT_P_UTC, { utc_poll(); gps_poll(); gps_ev_poll(); ntp_poll(); spot_poll(); ota_poll(); imgsave_poll(); memch_poll(); rec_poll(); }); { extern void accel_poll(void); accel_poll(); }   /* (20261220: the accelerometer, rtcore/accel.c) */   /* M3: IQ DMA sets -> ring; UTC 1 Hz (20261218: + the GPS receiver, the NTP client, the spot reporter) */
+    PROF(RT_P_IQ, { iq_poll(); iqw_poll(); datv_poll(); vplay_poll(); apath_poll(); }); PROF(RT_P_UTC, { utc_poll(); gps_poll(); gps_ev_poll(); ntp_poll(); spot_poll(); ota_poll(); hf_poll45(); imgsave_poll(); memch_poll(); rec_poll(); }); { extern void accel_poll(void); accel_poll(); }   /* (20261220: the accelerometer, rtcore/accel.c) */   /* M3: IQ DMA sets -> ring; UTC 1 Hz (20261218: + the GPS receiver, the NTP client, the spot reporter) */
     api_clock_ms = ms_now();
 }

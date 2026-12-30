@@ -19,7 +19,6 @@ static int sd_mount_(void)
     }
     log_printf("sd: card ok, %u sectors (%u MiB)", sd_sectors(), sd_sectors() / 2048);
     if (f_mount(&fs, "", 1) != FR_OK) { log_printf("sd: FAT mount failed (FAT32 only)"); return -100; }
-    sd_mounted = 1;
     sd_cfg_present = f_stat("/OPEN705/RADIO.CFG", &fi) == FR_OK;
     if (f_stat("/OPEN705/MAPS", &fi) != FR_OK) { f_mkdir("/OPEN705"); f_mkdir("/OPEN705/MAPS"); }   /* v86: the APRS map's folder (\OPEN705\MAPS\MAP.PAK, app/map.c), so a
                                                                                                    * pack can be copied there (the bootloader's `sd put` makes no folders) */
@@ -28,6 +27,7 @@ static int sd_mount_(void)
     {   extern int (*api_file_hook)(const char *, uint32_t, void *, uint32_t, uint32_t *);
         int sd_file_read(const char *path, uint32_t off, void *buf, uint32_t n, uint32_t *size);
         api_file_hook = sd_file_read; }
+    sd_mounted = 1;  /* Initial INS is consumed by sd_mount after folder setup. */
     return 0;
 }
 int sd_mount(void)

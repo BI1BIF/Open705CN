@@ -73,6 +73,10 @@
  *    (80000000 | running << 9 | on << 8 | level) on demand (not in the keyed monitor batch).
  */
 #include "rt.h"
+#if BI_OWNER_BENCH
+#include "owner_voice.h"
+int txa_streaming(void);
+#endif
 #include "rails.h"
 #include "rf_bus.h"
 #include "subcpu.h"
@@ -116,7 +120,12 @@ static const uint16_t thml_level[5] = { 0, 371, 531, 598, 1023 };
 #define IDL_CUT  2340u
 #define CUT_N    3
 #define ANA_MS   45u                    /* v25: was 100: FD 31 keep-alive due every 45 ms, serviced also between debug reads, panorama frames and the UI's draw steps (gap < 100 ms; sub-CPU trip 250 ms) */
+#if BI_OWNER_BENCH
+#define ANA_DEAD 180u
+#else
 #define ANA_DEAD 350u
+#endif
+
 #define DSP_MS   200u
 #define DSP_DEAD 700u
 /* v05: on the radio (v04) every 200 ms a ~16 ms broadband burst (-30 dBc re PEP at +7 kHz, zero span) in the voice modes only: the
@@ -125,7 +134,11 @@ static const uint16_t thml_level[5] = { 0, 371, 531, 598, 1023 };
 uint8_t tx_mon_keyed;                       /* v05: 0 = no monitor batch while keyed (default; global: the tests turn it on) */
 static uint32_t dsp_ms = DSP_MS;            /* v05: the word-00 refresh period (50 .. 600 ms; < DSP_DEAD) */
 #define FPGA_T_CRC 0x9565D86Du              /* 20261219v07: FPGA OWN22AT (RDS + wide IQ + DV boot buffer); OWN19T de6d816b until 20261218v48; 20261218v33: FPGA OWN19T (OWN18T + RDS in WFM); OWN18T 1b367ea5 until v31 */
+#if BI_OWNER_BENCH
+#define DSP_T_CRC  0x35F9DA90u
+#else
 #define DSP_T_CRC  0x8710A103u              /* 20261225 (issue 12): IF-DSP 27E (27C + CESSB, 7E 0E); c5641862 (27C) until 20261225v49; 20261225 (issue 7): IF-DSP 27C (27A + the recorder, 7E 0C bit 1); 5891b3d8 (27A) until 20261224v02; 20261219v12: IF-DSP 27A (25W + apath.inc); 25W c6861a06 until 20261219v11; 20261219v07: IF-DSP 25W (25U + wide.inc + tone squelch); 25U 1f87abe6 until 20261218v48; 20261218v17: IF-DSP 25U (25S + the 0x18 codec board variant); 20261218v13: IF-DSP 25S (FM atan2 + 300 Hz high-pass; c07758f4 20261217v09) (25Q e6370b05 until 20261217v03, 25O efa5ecde until 20261216v06, 25M 8eea9fd0 until 20261216v04, 25K affb6392 until 20261216v01, 25I 44a05e86 until 20261215v06, 25G 329be144 until 20261215v05, 25E 0d75a902 until 20261215v03, 25C a1a8a965 until 20261215v02, 25A 85ee8cc8 until 20261215v01, 23Y 8b79e0eb until v22, 23W c6077d6f until v21, 23U 12936d7e until v20, 23S 7fe538cb until v19, 23Q e695e681 until v18, 23O dab908f7 until v17, 23K 2d8a136f until v15) */
+#endif
 #define W_RX  0x00400902u
 #define W_TX2 0x00800902u
 #define W_TX3 0x00800912u
@@ -291,7 +304,7 @@ static struct {
     volatile uint8_t bt_keyed;              /* 20261216v05: keyed by the headset PTT (the interrupt: un-keyed at once when the headset link goes) */
     uint8_t btg_sent;                       /* 20261216v07: the 7E 0A gain sent with this headset key (0xFF none): a change while keyed goes at once */
     uint8_t cessb, cessb_lvl;               /* 20261225 (issue 12): CESSB on (txcessb, default off) and its level in dB (txcessbl 1..12, default 6): 7E 0E with every voice key-up */
-} X = { .btg_sent = 0xFFu, .timeout_s = 180, .rx_hz = 7074000u, .rx_mode = O705_MODE_USB, .scope_rate = 0, .w_rx = W_RX, .w_tx2 = W_TX2, .w_tx3 = W_TX3, .micg = MICGAIN_DEF, .usbmod = 50,
+} X = { .btg_sent = 0xFFu, .timeout_s = 60, .rx_hz = 7074000u, .rx_mode = O705_MODE_USB, .scope_rate = 0, .w_rx = W_RX, .w_tx2 = W_TX2, .w_tx3 = W_TX3, .micg = MICGAIN_DEF, .usbmod = 50,
         .txbw = TXBW_DEF, .blank_ms = TXBLANK_DEF, .gate = 1, .gthr = GTHR_DEF, .blank_auto = 1, .cessb_lvl = CESSB_LVL_DEF };
 static void tx_con_poll(void);
 /* 20261216v05: the Bluetooth headset PTT. BTPTT = IC1131 HRM1016 pin 6 PIO[6] with R1138 100 k to ground (SM p87), to the CPU ball A9 =
@@ -343,7 +356,13 @@ static struct {
     uint32_t t_pend, pend_dly, t_up, t_drop, keys, cancels, t_edge;
 } S = { .out = 1, .in = 1 };
 static const char *const send_gname[4] = { "HF", "50 MHz", "144 MHz", "430 MHz" };
-static uint8_t cap_pct(unsigned p) { return (uint8_t)(S.capx && S.capx < p ? S.capx : p); }   /* 20261219: min(power, txcapx) */
+static uint8_t cap_pct(unsigned p)
+{
+#if BI_OWNER_BENCH
+    if (p>100u) p=100u; /* percentage of the native control, never a power guarantee */
+#endif
+    return (uint8_t)(S.capx && S.capx < p ? S.capx : p);
+}   /* 20261219: min(power, txcapx) */
 static unsigned send_grp(uint32_t hz) { return hz < 45000000u ? 0u : hz < 100000000u ? 1u : hz < 300000000u ? 2u : 3u; }
 static unsigned send_delay(uint32_t hz) { S.grp = (uint8_t)send_grp(hz); S.x_used = S.dx != 0; return S.dx ? S.dx : S.d[S.grp]; }
 static void tras_set(int on)
@@ -794,6 +813,73 @@ static void btptt_irq(uint32_t now)         /* 20261216v05: BTPTT P5_6 (SM p85 b
 }
 static void cw_pump_irq(void);
 static void relmute_do(int irq);
+#if BI_OWNER_BENCH
+/* Passive DMR telemetry only. Snapshot the already sampled forward detector;
+ * no additional conversion, RF setting, meter substitution or interlock input. */
+static volatile struct { uint32_t active, samples, peak, previous, pair; } dmr_adc;
+#endif
+#if BI_USB_ONESHOT
+/* Only for the owner's closed-load USB bench build. This channel has no
+ * raw GPIO, EEPROM, persistent authorization or general PTT commands. */
+extern int usbcdc_dtr(int fn);
+static volatile struct {
+    uint32_t phase, id, dv, pct, hz, mode, expires, host_until, fired, once, seen;
+} UB;
+static uint32_t ub_sequence, ub_link;
+extern volatile unsigned usb_test_disconnects;
+extern int usbcdc_configured(void);
+/* Six 250 ms windows, reusing the existing protection samples. No ADC writes. */
+struct usb_window { uint32_t n, fwd, ref, drain; };
+static volatile struct usb_window usb_adc[6];
+/* Fine windows are collected from the same protection conversions, never new ADC reads. */
+static volatile struct usb_window pa_wave[60];
+/* Last observed control values at the final ADC conversion in each bucket.
+ * Do not issue an extra bus access or print from the interrupt. */
+struct pa_ctrl { uint16_t alc, vd, poc, drv, changes, ramp, analog, icc, at; uint32_t lim; };
+static volatile struct pa_ctrl pa_ctrl[60];
+/* Local PTT only. Observe the already-sampled channels, never poll another
+ * peripheral from this ISR. Snapshot survives release until the next key. */
+struct rise35 { uint16_t n,fwd,ref,id,alc,drv,poc,icc; };
+static volatile struct rise35 mic_curve[60];
+static volatile uint32_t mic_seq,mic_freq,mic_pct,mic_pre,mic_mode;
+static volatile uint16_t pa_changes, pa_analog, pa_ramp_ms;
+static uint32_t adc_id;
+/* Receive reference only. No enable, gate, drive or PA bias in RX. */
+static int local_ref,mic_lock,mic_edge;
+static int local_target(void);
+static void local_clear(void);
+static void local_recheck(void);
+static int rechecking;
+static uint32_t primed_at, pre_ms;
+static uint8_t primed, pre_poc, pre_icc;
+static uint32_t pre_epoch, pre_alc;
+static struct { uint32_t dv,pre_analog,at_gate,vd,writes; } last_mic;
+static volatile uint32_t limit_bits;
+static volatile uint16_t limit_at;
+static uint8_t limit_step;
+static unsigned debug_link;
+static int debugging;
+int owner_debug_active(void)
+{
+    if (debug_link!=usb_test_disconnects || !usbcdc_configured()) debugging=0;
+    return debugging;
+}
+static int ub_alive(void)
+{
+    return usbcdc_dtr(0) && usb_test_disconnects==ub_link && (int32_t)(UB.expires - tick_ms) > 0 &&
+        (int32_t)(UB.host_until - tick_ms) > 0 && !mic_raw && !mic_st && mic_ok &&
+        !send_raw && !send_st && !S.out && !tras_on;
+}
+static int usb_running(void) { return UB.phase==UB_RUN; }
+static int owner_source_held(void)
+{
+    if (usb_running()) return ub_alive() && X.pct==UB.pct && X.mode==UB.mode &&
+        vfo_tx_hz()==UB.hz && rx_tuned_hz()==UB.hz && ov_claim==(int)UB.dv;
+    return !UB.phase && mic_ok && mic_raw && mic_st;
+}
+#else
+#define owner_source_held() (mic_ok && mic_raw && mic_st)
+#endif
 void tx_irq(uint32_t now)
 {
     int why = 0;
@@ -805,6 +891,18 @@ void tx_irq(uint32_t now)
     if (X.hw != HW_KEYED) return;
     if (!X.unkeying && now - X.t_ana > ANA_MS + 5u) rt_prof_ka_late[rt_prof_cur % RT_P_N]++;     /* 20261216v01: who keeps the keep-alive (tx.h profile) */
     if (now - X.t_on >= X.timeout_ms) why = O705_TXR_TIMEOUT;
+#if BI_OWNER_BENCH
+    else if (ov_bad && ov_claim) why=O705_TXR_DSP;
+    /* Independent cut if the main loop misses a physical release. */
+#if BI_USB_ONESHOT
+    else if (usb_running() && now-X.t_on>=1500u) why=O705_TXR_TIMEOUT;
+    else if (usb_running() && (!ub_alive() || X.pct!=UB.pct || X.hz!=UB.hz ||
+             X.mode!=UB.mode || ov_claim!=(int)UB.dv)) why=O705_TXR_ABORT;
+    else if (!usb_running() && !mic_raw && now-mic_t>MIC_BLANK && now-X.t_on>=MIC_MIN_KEY) why=O705_TXR_ABORT;
+#else
+    else if (!mic_raw && now-mic_t>MIC_BLANK && now-X.t_on>=MIC_MIN_KEY) why=O705_TXR_ABORT;
+#endif
+#endif
     else if (X.bt_keyed && !tx_bt_link) why = O705_TXR_ABORT;      /* 20261216v05: keyed by the headset, the headset gone: off at once */
     else if ((int32_t)(now - X.hb_dead) > 0) why = O705_TXR_NOLEASE;
     else if (now - X.t_ana > ANA_DEAD) why = O705_TXR_SUBCPU;
@@ -818,11 +916,67 @@ void tx_irq(uint32_t now)
     }
     if (!why && now - X.t_fast >= 2u) {
         int f = adc_irq(2), r = adc_irq(3), id;
+#if BI_OWNER_BENCH
+        /* Do not trust the last drain reading when AN1 never completed. */
+        int drain=adc_irq(1);
+        id=drain<0 ? 0 : drain>>4;
+#else
         (void)adc_irq(1); id = REG16(ADC + 2u) >> 4;
+#endif
         X.t_fast = now;
+#if BI_OWNER_BENCH
+        if (f<0 || r<0 || drain<0) why=O705_TXR_FAULT;
+#endif
         if (f >= 0 && r >= 0) {
             unsigned rho;
             X.forl = (uint16_t)((unsigned)f >> 6); X.refl = (uint16_t)((unsigned)r >> 6); X.idl = (uint16_t)id;
+#if BI_OWNER_BENCH
+#if BI_USB_ONESHOT
+            if (mic_edge && mic_seq && !X.unkeying && !usb_running()) {
+                unsigned bin=(now-X.t_on)/25u;
+                if (bin<60) {
+                    volatile struct rise35 *w=&mic_curve[bin];
+                    w->n++;
+                    if (X.forl>w->fwd) w->fwd=X.forl;
+                    if (X.refl>w->ref) w->ref=X.refl;
+                    if (X.idl>w->id) w->id=X.idl;
+                    w->alc=X.alc; w->drv=X.dac[DM][CH_DRIV];
+                    w->poc=X.dac[DM][CH_POCV]; w->icc=X.dac[DM][CH_ICCV];
+                }
+            }
+            if (usb_running() && !X.unkeying) {
+                unsigned i=(now-X.t_on)/250u;
+                unsigned bin=(now-X.t_on)/25u;
+                if (bin<60) {
+                    volatile struct usb_window *v=&pa_wave[bin];
+                    v->n++;
+                    if (X.forl>v->fwd) v->fwd=X.forl;
+                    if (X.refl>v->ref) v->ref=X.refl;
+                    if (X.idl>v->drain) v->drain=X.idl;
+                    volatile struct pa_ctrl *u=&pa_ctrl[bin];
+                    u->alc=X.alc; u->vd=X.vd_f;
+                    u->poc=X.dac[DM][CH_POCV]; u->drv=X.dac[DM][CH_DRIV];
+                    u->changes=pa_changes; u->ramp=pa_ramp_ms; u->analog=pa_analog;
+                    u->icc=X.dac[DM][CH_ICCV]; u->at=limit_at; u->lim=limit_bits;
+                }
+                if (i<6) {
+                    volatile struct usb_window *w=&usb_adc[i];
+                    w->n++;
+                    if (X.forl>w->fwd) w->fwd=X.forl;
+                    if (X.refl>w->ref) w->ref=X.refl;
+                    if (X.idl>w->drain) w->drain=X.idl;
+                }
+            }
+#endif
+            if (dmr_adc.active && !X.unkeying) {
+                uint32_t v = X.forl, prev = dmr_adc.previous;
+                uint32_t low = v < prev ? v : prev;
+                if (v > dmr_adc.peak) dmr_adc.peak = v;
+                if (low > dmr_adc.pair) dmr_adc.pair = low;
+                dmr_adc.previous = v;
+                dmr_adc.samples++;
+            }
+#endif
             rho = rho10(X.forl, X.refl, BT(X.band, 5));
             X.n_refl = (rho >= RHO_CUT || X.refl >= REFL_CUT) ? (uint8_t)(X.n_refl + 1) : 0;
             X.n_idl = X.idl >= IDL_CUT ? (uint8_t)(X.n_idl + 1) : 0;
@@ -832,8 +986,8 @@ void tx_irq(uint32_t now)
                 P.n_idle = X.idl >= IDLE_CUT ? (uint8_t)(P.n_idle + 1) : 0;
                 if (now - X.t_on >= 300u) { P.idle_sum += X.idl; P.idle_n++; if (X.idl < P.idle_min) P.idle_min = X.idl; if (X.idl > P.idle_max) P.idle_max = X.idl; }
             }
-            if (X.n_refl >= CUT_N) why = O705_TXR_SWR;
-            else if (X.n_idl >= CUT_N || (P.idle && P.n_idle >= CUT_N)) why = O705_TXR_ID;
+            if (X.n_idl >= CUT_N || (P.idle && P.n_idle >= CUT_N)) why = O705_TXR_ID;
+            else if (X.n_refl >= CUT_N) why = O705_TXR_SWR;
         }
     }
     if (why) drop_irq(why);
@@ -926,8 +1080,22 @@ static int mode_code(unsigned m, uint32_t w22)
 /* ------------------------------------------------------------------ RF / PA bus and D/A (main/diag/m_tx.c section 3) */
 static void pause_us(uint32_t us) { while (us > 1000u) { delay_us(1000); bg_poll(); us -= 1000u; } delay_us(us); }
 static void strobe(uint16_t m) { REG32(GPIO_PSR(6)) = ((uint32_t)m << 16) | m; delay_us(2); REG32(GPIO_PSR(6)) = (uint32_t)m << 16; delay_us(2); }
-static int rf_frame(const uint8_t f[5]) { if (rfb_bits(f, 40) != RFB_OK) return -1; strobe(B_RFSTB); memcpy(X.rf, f, 5); return 0; }
-static int pa_frame(uint8_t b0, uint8_t b1, uint8_t b2) { uint8_t f[3] = { b0, b1, b2 }; if (rfb_bits(f, 24) != RFB_OK) return -1; strobe(B_PASTB); X.pa0 = b0; return 0; }
+/* Only successful transfers become valid cached values. This is bus status,
+ * not readback of an analog voltage. The ISR never waits for a log or a bus. */
+static unsigned dac_valid[2];
+static struct {
+    uint32_t id, start, pll, rf, pa, bias, gate, mod, end, errors, first, writes, updates;
+    unsigned grp, rom, fid, did, icc, poc, drv, recovered, hz;
+} diag;
+static int path_error(unsigned code)
+{
+    if (!diag.errors++) diag.first=code;
+    if (X.hw==HW_KEYED && !X.unkeying) drop_irq(O705_TXR_FAULT);
+    return -1;
+}
+static unsigned elapsed(void) { return tick_ms-diag.start; }
+static int rf_frame(const uint8_t f[5]) { if (rfb_bits(f, 40) != RFB_OK) return path_error(40); strobe(B_RFSTB); memcpy(X.rf, f, 5); return 0; }
+static int pa_frame(uint8_t b0, uint8_t b1, uint8_t b2) { uint8_t f[3] = { b0, b1, b2 }; if (rfb_bits(f, 24) != RFB_OK) return path_error(24); strobe(B_PASTB); X.pa0 = b0; return 0; }
 static int dac_word(int chip, unsigned addr, unsigned val)
 {
     uint16_t cs = chip == DM ? B_DMSTB : B_DPSTB;
@@ -936,9 +1104,51 @@ static int dac_word(int chip, unsigned addr, unsigned val)
     REG32(GPIO_PSR(6)) = (uint32_t)cs << 16; delay_us(2);
     r = rfb_bits(w, 12);
     REG32(GPIO_PSR(6)) = ((uint32_t)cs << 16) | cs; delay_us(2);
-    return r == RFB_OK ? 0 : -1;
+    diag.writes++;
+    if (r!=RFB_OK) {
+        dac_valid[chip] &= ~(1u<<addr);
+        return path_error(100u+32u*(unsigned)chip+addr);
+    }
+    if (addr>=1 && addr<=8) {
+#if BI_OWNER_BENCH && BI_USB_ONESHOT
+        if (X.hw==HW_KEYED && !X.unkeying && chip==DM && (addr==CH_POCV || addr==CH_DRIV)
+            && val!=X.dac[chip][addr]) ++pa_changes;
+#endif
+        X.dac[chip][addr]=(uint8_t)val;
+        dac_valid[chip]|=1u<<addr;
+    }
+    return 0;
 }
-static void dac_set(int chip, int ch, unsigned val) { if (X.dac[chip][ch] == val) return; X.dac[chip][ch] = (uint8_t)val; dac_word(chip, (unsigned)ch, val); }
+static int dac_set(int chip, int ch, unsigned val)
+{
+    if ((dac_valid[chip] & (1u<<ch)) && X.dac[chip][ch]==val) return 0;
+    return dac_word(chip,(unsigned)ch,val);
+}
+static int dac_setup(int chip)
+{
+    return dac_word(chip,9,0) || dac_word(chip,12,255) || dac_word(chip,15,255);
+}
+static int dac_idle(int cleanup)
+{
+    /* On shutdown always attempt every channel even after the first fault. */
+    int failed=0;
+    for (int ch=1;ch<=8;ch++) {
+        unsigned val=ch==CH_MICBS && X.micbs_rx?255u:0u;
+#if BI_OWNER_BENCH && BI_USB_ONESHOT
+        if (!cleanup && primed && (usb_running() || local_ref)) {
+            if (ch==CH_POCV) val=pre_poc;
+            if (ch==CH_ICCV) val=pre_icc;
+        }
+#endif
+        /* Cleanup 2 is a normal, verified local release only. Leave
+         * the two matching RX references alone. Never skip drive or bias. */
+        if (cleanup!=2 || (ch!=CH_POCV && ch!=CH_ICCV))
+            failed |= dac_word(DM,(unsigned)ch,val);
+        failed |= dac_word(DP,(unsigned)ch,0);
+        if (failed && !cleanup) break;
+    }
+    return failed;
+}
 static void rx_pins(int rx)
 {
     uint16_t v = 0;
@@ -978,6 +1188,9 @@ static void take(unsigned alc, unsigned vdl, unsigned thml)
     if (vdl < X.vd_f) X.vd_f = (uint16_t)vdl; else if (X.vd_f + 0x14u < vdl) X.vd_f = (uint16_t)(vdl - 0x14u);   /* stock FUN_20062574 */
     for (lv = 0; lv < 4 && thml >= thml_level[lv + 1]; lv++) { }
     X.level = (uint8_t)lv;
+#if BI_OWNER_BENCH && BI_USB_ONESHOT
+    if (X.hw==HW_KEYED && !X.unkeying) ++pa_analog;
+#endif
 }
 static int ana_read(uint32_t ms)
 {
@@ -991,6 +1204,64 @@ static int ana_read(uint32_t ms)
     }
     return 0;
 }
+#if BI_OWNER_BENCH
+/* J140 owner session, explicit local menu consent. The stock controller
+ * does not implement open-sub HOLD/ALIVE. Never represent its analog
+ * report as TXS feedback or as an independent 250 ms sub watchdog. */
+static int owner_cleared;
+extern int atv_inhibit(void);
+int owner_tx_profile(void)
+{
+    if(atv_inhibit())return 0;
+#if BI_FIELD31
+    extern int field31_pending(void);
+    if (field31_pending()) return 0;
+#endif
+    return boot_path==BOOT_DUAL && bl_version==0x100u && bl_family=='J' &&
+        bl_attempt==0xffffffffu && bl_streak==0 && boot_cache &&
+        boot_cache[8]=='J' && !boot_cache[164] &&
+        ((uintptr_t)boot_bank_base==0x18010000u || (uintptr_t)boot_bank_base==0x18600000u);
+}
+static int owner_calibrated(void)
+{
+    return cal_from_eeprom() && memcmp(cal_get(),cal_rom(),CAL_SIZE)!=0;
+}
+static int owner_tx_path(void)
+{
+    return owner_tx_profile() && owner_calibrated() && !ota_busy() &&
+        rx_stock_for_ptt(vfo_tx_hz()) && img_fpga_crc_seen==FPGA_T_CRC &&
+        img_dsp_crc_seen==DSP_T_CRC && ifd_alive() && !sub_link_dead();
+}
+static int owner_voice_mode(unsigned m)
+{
+    return m==O705_MODE_FM || m==O705_MODE_USB || m==O705_MODE_LSB || m==O705_MODE_AM;
+}
+static int owner_tx_band(uint32_t hz)
+{
+    return o705_tx_freq_class_r(hz,0,4)==O705_TXC_HAM &&
+           o705_tx_freq_class_r(hz,0,tx_reg)==O705_TXC_HAM &&
+           (hz<446000000u || hz>446200000u);
+}
+static int hold_alive(int *reason)
+{
+    if (!hmi_sub_ok || sub_fw_open!=0 || sub_link_dead() || !ana_read(24)) {
+        *reason=O705_TXR_SUBCPU;
+        snprintf_(X.dwhy,sizeof X.dwhy,"stock analog report missing");
+        return -1;
+    }
+    if (X.thml<THML_LO || X.thml>THML_HI || X.level>=3) { *reason=O705_TXR_THML;return -1; }
+    if (X.vd_f<=X.vd_cut) { *reason=O705_TXR_VD;return -1; }
+    return 1;
+}
+static void sub_clear(void)
+{
+    uint8_t f[13]; f_freq(f,rx_tuned_hz(),0);
+    int a=sub_tx(f,sizeof f);
+    int b=sub_tx(F_ZERO,sizeof F_ZERO);
+    X.sub0=0; X.txbit=0; X.hold=0;
+    owner_cleared=(a==SUB_OK && b==SUB_OK);
+}
+#else
 static int hold_enable(void)
 {
     unsigned lim = X.timeout_s + 5u > 660u ? 660u : X.timeout_s + 5u;
@@ -1036,6 +1307,7 @@ static void sub_clear(void)
     X.sub0 = 0; X.txbit = 0;
     (void)hmi_rx_led(1);
 }
+#endif
 
 /* ------------------------------------------------------------------ events */
 static void state_ev(void)
@@ -1057,7 +1329,7 @@ static void micbs_rx(int on)
 {
     on = on != 0;
     if (on == X.micbs_rx || X.hw != HW_IDLE) return;
-    X.micbs_rx = (uint8_t)on;
+    int ok=0;
     if (on) X.t_micbs = tick_ms;            /* v23: a key-up within 300 ms of this waits for the supply step to settle (key_up) */
     if (rx_running()) {
         rfp_lend();
@@ -1067,18 +1339,30 @@ static void micbs_rx(int on)
              * at every key) BEFORE the channel word: the receive path never selects IC111 (DMSTB held high), so after power-up / RESL the
              * chip had no set-up until the first key-up wrote it - MICBS really came on only then (radio v22 / v23: the FIRST key after
              * power-up / TX enable showed a 0.96 FS key-up transient and a 112 ms adaptive blank, later keys 0.002..0.011 FS / 20 ms) */
-            if (on) { dac_word(DM, 9, 0); dac_word(DM, 12, 0xFF); dac_word(DM, 15, 0xFF); X.micbs_setups++; }
-            dac_word(DM, CH_MICBS, on ? 255u : 0u); rfb_close(); X.micbs_writes++;
+            if (!on || !dac_setup(DM)) {
+                if (on) X.micbs_setups++;
+                ok=!dac_word(DM,CH_MICBS,on?255u:0u);
+                if (ok) X.micbs_writes++;
+            }
+            rfb_close();
         }
-        (void)rfp_resume();
+        if (rfp_resume()) ok=0;
     }
-    X.dac[DM][CH_MICBS] = (uint8_t)(on ? 255u : 0u);
+    if (!ok) {
+        X.enable=0; X.dirty=1; X.reason=O705_TXR_FAULT;
+        log_printf("pa: MICBS transfer or RX return failed; disarmed");
+        return;
+    }
+    X.micbs_rx=(uint8_t)on;
     log_printf("tx: MICBS %s in receive (%s)", on ? "255" : "0", on ? "TX enabled in a voice mode: the mic supply stays on, no step at the key" : "TX off / not a voice mode / TUNE");
 }
 static void micbs_poll(void)
 {
     static uint32_t t_last;
     int want = X.enable && rx_running() && voice_mode(X.rx_mode) && !(X.st && X.mode == TXMODE_TUNE);
+#if BI_OWNER_BENCH && BI_USB_ONESHOT
+    if (primed && (local_ref || UB.phase==UB_READY) && rx_running()) want=1;
+#endif
     if (X.hw != HW_IDLE || want == X.micbs_rx || (tick_ms - t_last < 200u && !X.micbs_kick)) return;   /* (at most every 200 ms: no flapping on mode steps; v23: at once after TX enable) */
     X.micbs_kick = 0;
     t_last = tick_ms;
@@ -1099,15 +1383,73 @@ static void announce_off(void)
     if (!gb_announce) return;
     gb_announce = 0;
     if (gb_reason) { snprintf_(X.why, sizeof X.why, "%s", gb_why ? gb_why : "interlock"); X.drops++; set_st(0, gb_reason, X.why); }
-    else set_st(1, 0, "un-keyed");
+    else set_st(X.enable?1:0, 0, "un-keyed");
     if (X.dirty) state_ev();
 }
+#if BI_OWNER_BENCH && BI_USB_ONESHOT
+/* .37/.38, 438.560 MHz FM after >2.3 s RX precharge: the first two
+ * 25 ms bins peaked 7.5..9 FORL counts high. Across 5..10% the steady
+ * difference was 81 counts per 17 POCV codes with the normal drive curve.
+ * Use this only as an initial estimate (about two DAC codes), not as a
+ * power calibration or detector correction. Never modify DRIV or ICCV. */
+static uint8_t fm39_cap;
+static void fm39_start(struct vals *v)
+{
+    fm39_cap=0;
+    if (!primed || pre_ms<2300u || X.hz<430000000u || X.hz>=440000000u ||
+        X.mode!=O705_MODE_FM || ov_claim || txa_src || X.tone || !X.voice ||
+        X.pct<5 || X.pct>10 || P.fold || P.idle || X.level>=2 ||
+        !(local_ref ? mic_edge : (usb_running() && !UB.dv)) ||
+        v->pocv!=pre_poc || pre_poc<=2 || X.dac[DM][CH_POCV]!=pre_poc) return;
+    /* At 5% on the .39 bench, -2 codes held the first two FORL peaks
+     * at 4 and 9 versus a 97 plateau. Try the intermediate code only.
+     * Its release still needs >=75 ms and a fresh valid sub-CPU report. */
+    fm39_cap=(uint8_t)(pre_poc-(X.pct==5 ? 1u : 2u));
+    v->pocv=fm39_cap;
+}
+/* Main loop only, once per fresh sub-CPU report. No delay in the key
+ * path and no DAC traffic from an ISR. Release one code at a time. */
+static int fm39_step(void)
+{
+    if (!fm39_cap || tick_ms-X.t_on < (fm39_cap+1u==pre_poc ? 75u : 50u) ||
+        X.hw!=HW_KEYED || X.unkeying || !X.enable || !X.keyok || X.txerr ||
+        X.drop || X.unlk_low || X.level>=2 || X.vd_f<=X.vd_cut ||
+        P.idw_req || P.fold || P.idle || X.n_idl || X.n_refl ||
+        !primed || !pre_epoch || pre_epoch!=rfp_epoch() || !owner_source_held() ||
+        !owner_tx_profile() || ota_busy() || X.hz!=vfo_tx_hz() ||
+        X.hz!=rx_tuned_hz() || !pll_locked()) return 0;
+    if (++fm39_cap>=pre_poc) fm39_cap=0;
+    return 1;
+}
+#endif
 static void give_back(int fast)
 {
     int i = X.band, htx = (BT(i, 9) & 0x08u) != 0;
     uint8_t rf[5], prx = frames(i, 0, rf), ptx = frames(i, 1, rf), f[13];
     uint32_t t; struct vals v;
     int keyed = X.hw == HW_KEYED || X.hw == HW_DROPPED;
+    unsigned before_cleanup=diag.errors;
+#if BI_OWNER_BENCH && BI_USB_ONESHOT
+    /* A short release with a reduced reference fails the normal exact
+     * match below. Clear it instead of stepping up on the release edge. */
+    fm39_cap=0;
+    int retain=local_ref && primed && mic_edge && !fast && gb_announce && !gb_reason &&
+        X.hw==HW_KEYED && X.keyed_by==KB_MIC && X.st==2 && X.enable &&
+        !mic_lock && !mic_raw && !mic_st && !UB.phase && !debugging &&
+        X.hz>=430000000u && X.hz<440000000u && X.mode==O705_MODE_FM &&
+        !S.out && !S.dly && !send_raw && !send_st && !tx_bt_link &&
+        !X.txerr && !X.drop && !ov_bad && !P.fold && !P.idle && !P.idw_req &&
+        X.level<2 && X.vd_f>X.vd_cut && X.micbs_rx && local_target();
+    if (local_ref) {
+        local_ref=primed=mic_edge=0;
+        X.enable=0; X.dirty=1;
+    }
+#endif
+    diag.end=elapsed();
+    if (!keyed) {
+        REG32(GPIO_PSR(4))=(uint32_t)B_SCTXS<<16;
+        X.txbit=0;
+    }
     X.cw_irq = 0;                           /* v21: the interrupt sends no CW key word from here on */
     X.bt_keyed = 0;                         /* 20261216v05 */
     if (X.scope_tx && !fast) { X.scope_tx = 0; (void)rx_scope_tx(0); }   /* v22: the transmit monitor off before the un-key words (after an interlock: below) */
@@ -1150,17 +1492,44 @@ static void give_back(int fast)
     X.tone_arm = 0;
     X.keyok = 0;
     REG32(GPIO_PSR(4)) = (uint32_t)B_SCTXS << 16;
-    if (rfb_reopen() == RFB_OK) { for (int ch = 1; ch <= 8; ch++) { dac_word(DM, (unsigned)ch, ch == CH_MICBS && X.micbs_rx ? 255u : 0u); dac_word(DP, (unsigned)ch, 0); } rfb_close(); }   /* v22: MICBS held (TX enabled, voice mode) */
-    memset(X.dac, 0, sizeof X.dac); if (X.micbs_rx) X.dac[DM][CH_MICBS] = 255;
+    int cleanup=1;
+#if BI_OWNER_BENCH && BI_USB_ONESHOT
+    /* SCTXS and TX bit are already low. Keep RX references only after
+     * the ordinary drive and bias shutdown, in the same rail epoch. */
+    const unsigned dm=(1u<<CH_POCV)|(1u<<CH_DRIV)|(1u<<CH_ICCV);
+    const unsigned dp=(1u<<CH_FIDV)|(1u<<CH_DIDV);
+    if (retain && !X.drop && !X.txbit && !diag.errors && !X.txerr &&
+        pre_epoch && rfp_epoch()==pre_epoch && (dac_valid[DM]&dm)==dm &&
+        (dac_valid[DP]&dp)==dp && X.dac[DM][CH_POCV]==pre_poc &&
+        X.dac[DM][CH_ICCV]==pre_icc && !X.dac[DM][CH_DRIV] &&
+        !X.dac[DP][CH_FIDV] && !X.dac[DP][CH_DIDV]) cleanup=2;
+#endif
+    if (rfb_reopen()==RFB_OK) {
+        if (dac_idle(cleanup) && cleanup==2) (void)dac_idle(1);
+        rfb_close();
+    } else (void)path_error(50);
+    if (cleanup==1) dac_valid[DM]=dac_valid[DP]=0;
     tras_set(0);                            /* 20261218v29: the SEND jack open only now: the drive at 0, SCTXS low, the T/R switch back */
     announce_off();                        /* v25: SCTXS low, PA / D/A back: the state now - the receiver's retune + lock wait below take ~300 ms */
-    rfp_resume();                           /* receive frames, PA byte 0, tuned-filter D/A of the path (rfpath.c) */
+    if (rfp_resume()) (void)path_error(51);  /* reselect RX pins, RF/PA and tuning DACs */
+    X.pa0=prx;
+#if BI_OWNER_BENCH
+    owner_cleared=1;
+#endif
     if (X.sub0) sub_clear();
     /* the receiver's block back (it did not change: receive commands wait while transmitting), word 01 with the hold first */
     { struct mif_meter mm = ifd.m; ifd_open(rx_allowed, rx_refused); ifd.m = mm; }
     X.unkeying = 0;
     if (ifd_alive()) {
         uint32_t rh = rx_tuned_hz();                                /* 0.9: the receiver's own frequency (RIT / split: not the TX one) */
+#if BI_OWNER_BENCH
+        int ok=put(X.saved[1]|1u)==0;
+        for (int k=0;k<IFD_NWORDS;k++) if (k!=1 && ifd.w[k]!=X.saved[k] && put(X.saved[k])) ok=0;
+        diag.recovered=rx_stock_after_ptt(owner_cleared && ok && diag.errors==before_cleanup);
+        if (!diag.recovered || diag.errors) { X.enable=0; X.dirty=1; }
+
+        (void)rh;
+#else
         uint8_t a[5], d[12], st = 0xFF;
         int na = rx_sub_tune_args(rh, a);                          /* 20261219v13: with the IF plan (sub 2.12), as the receiver tunes */
         (void)put(X.saved[1] | 1u);
@@ -1169,17 +1538,47 @@ static void give_back(int fast)
                                                     * and the TX key showed "off" 0.5 s after the touch; replies are matched by command, a late one is skipped) */
         ifd_lock_reset(); (void)ifd_lock_wait(rh);   /* (20261219: the transmitter's lock waits - here and at key-up - stay blocking: only around a transmission, never per tune; no RF before lock) */
         (void)put(X.saved[1]);
+#endif
         if (X.have_scope) { struct o705_stream_open o = { O705_STREAM_SCOPE, O705_RING_SCOPE, O705_SCOPE_FMT_240, 0, X.scope_rate }; rx_scope_open(&o); }
     }
     { uint16_t pibc = REG16(GPIO_PIBC(0)); (void)pibc; }
     rx_after_tx();                          /* v05: the receiver's meter / squelch / PAVG wait out its settle window (rx.c RX_SETTLE_MS) */
     X.hw = HW_IDLE;
+#if BI_OWNER_BENCH && BI_USB_ONESHOT
+    if (cleanup==2) {
+        local_ref=primed=1;
+        if (diag.errors || !diag.recovered || !owner_cleared || !local_target() ||
+            !pre_epoch || rfp_epoch()!=pre_epoch || mic_raw || mic_st)
+            local_clear();
+        else local_recheck();
+    }
+#endif
+#if BI_OWNER_BENCH
+    log_printf("pa: hz=%u g=%u ROMbias=%u FIDV=%u DIDV=%u ICCV=%u POCV=%u DRIV=%u",
+               diag.hz,diag.grp,diag.rom,diag.fid,diag.did,diag.icc,diag.poc,diag.drv);
+    log_printf("pa: ms pll=%u rf=%u pa=%u bias=%u gate=%u mod=%u end=%u err=%u first=%u rx=%u",
+               diag.pll,diag.rf,diag.pa,diag.bias,diag.gate,diag.mod,diag.end,diag.errors,diag.first,diag.recovered);
+    if (keyed && dmr_adc.active) {
+        dmr_adc.active = 0;
+        log_printf("tx: DMR forward ADC n %u peak %u consecutive %u", dmr_adc.samples, dmr_adc.peak, dmr_adc.pair);
+    }
+#endif
 }
 
 /* ------------------------------------------------------------------ key-up */
 static int ready(char *why, int cap)        /* the checks before arming and before every key; an O705_TXR_* (0 = ok) */
 {
     int caps;
+#if BI_OWNER_BENCH
+    uint32_t target=vfo_tx_hz();
+    if (target<1800000u || !owner_tx_band(target)) { snprintf_(why,cap,"J140 bench: outside ham plan"); return O705_TXR_BAND; }
+    if (!owner_tx_path() || !owner_voice_mode(X.mode) || !owner_source_held() ||
+        target<X.arm_lo || target>X.arm_hi || !X.pct || X.pct>100u || !ov_match(X.mode==O705_MODE_FM,target)) {
+        snprintf_(why,cap,"J140 bench: check RX, calibration, mode or mic PTT"); return O705_TXR_BAN;
+    }
+#else
+    if (boot_path != BOOT_LEGACY_RIG) { snprintf_(why, cap, "TX locked: stock or unknown handoff"); return O705_TXR_BAN; }
+#endif
     if (!X.enable) { snprintf_(why, cap, "TX not enabled (MENU > Transmit > TX enable)"); return O705_TXR_BAN; }
     if (o705_tx_freq_class_r(vfo_tx_hz(), S.air, tx_reg) == O705_TXC_NONE) {   /* 20261218v29 (owner): every source (ARM and every key-up) */
         uint32_t f = vfo_tx_hz();
@@ -1193,7 +1592,9 @@ static int ready(char *why, int cap)        /* the checks before arming and befo
     if (!rx_running() || !ifd_alive()) { snprintf_(why, cap, "the receiver is not running"); return O705_TXR_STATE; }
     { int pg = pmr_gate(vfo_tx_hz(), why, cap); if (pg) return pg; }          /* 20261218: PMR446 blocked unless txpmr=1 (pmr_gate above) */
     if (img_fpga_crc_seen != FPGA_T_CRC || img_dsp_crc_seen != DSP_T_CRC) { snprintf_(why, cap, "the running FPGA %08x / IF-DSP %08x is not the TX pair OWN22AT + 27E", img_fpga_crc_seen, img_dsp_crc_seen); return O705_TXR_DSP; }
+#if !BI_OWNER_BENCH
     if (!hmi_sub_ok || sub_link_dead() || sub_fw_open != 1 || rx_sub_version() < SUB_OPEN_V2) {     /* 20261218v13: cached (rx.c) */ snprintf_(why, cap, "the sub-CPU is not the open firmware 2.00 or later"); return O705_TXR_SUBCPU; }
+#endif
     caps = rx_caps_bits();
     if (caps >= 0 && !(caps & 2)) { snprintf_(why, cap, "the IF-DSP reports no transmit (7E 00 caps %04x)", (unsigned)caps); return O705_TXR_DSP; }
     return 0;
@@ -1202,6 +1603,11 @@ static int key_fail(int reason, const char *why)
 {
     snprintf_(X.why, sizeof X.why, "%s", why);
     log_printf("tx: key-up FAILED (%s): SCTXS low, given back", why);
+#if BI_OWNER_BENCH
+    X.enable=0; X.dirty=1;
+    if (X.hw==HW_IDLE) tras_set(0); /* preflight failed before saving ifd.w */
+    else
+#endif
     give_back(1);
     idle_end();
     X.refused++;
@@ -1222,7 +1628,24 @@ static int key_up_a(void)
     X.tone_req = 0;
     (void)pa_hold;
     if ((r = ready(why, sizeof why))) { snprintf_(X.why, sizeof X.why, "%s", why); X.refused++; return r; }
-    if (X.micbs_rx && tick_ms - X.t_micbs < 300u) {                /* v23: the first key right after TX enable (radio v22: a 112 ms blank) */
+    memset(&diag,0,sizeof diag);
+    diag.start=tick_ms;
+#if BI_OWNER_BENCH && BI_USB_ONESHOT
+    if (usb_running()) diag.id=UB.id;
+    else if (mic_edge) {
+        for (unsigned k=0;k<60;k++) mic_curve[k]=(struct rise35){0};
+        mic_seq=0;
+    }
+#endif
+    int overlap=0;
+#if BI_OWNER_BENCH && BI_USB_ONESHOT
+    /* J140 bench only. Use the existing microphone settling time to let the
+     * same calibrated APC target settle in RX. Never pre-bias or pre-key. */
+    overlap=usb_running() && X.mode==O705_MODE_FM && X.micbs_rx &&
+        tick_ms-X.t_micbs<300u && UB.hz>=430000000u && UB.hz<440000000u &&
+        !S.dly && !S.key && !tras_on && !P.idle;
+#endif
+    if (!overlap && X.micbs_rx && tick_ms - X.t_micbs < 300u) {                /* v23: the first key right after TX enable (radio v22: a 112 ms blank) */
         uint32_t w0 = tick_ms - X.t_micbs;                        /* the MICBS step of the pre-arm settles first (300 ms after it went on) */
         while (tick_ms - X.t_micbs < 300u) pause_us(1000);
         log_printf("tx: key-up waited %u ms for the MICBS step to settle (MICBS on %u ms before the key)", 300u - w0, w0);
@@ -1240,6 +1663,8 @@ static int key_up_a(void)
         P.fold = 0; P.fold_offs++;
     }
     hf = (BT(i, 9) & 0x10u) != 0; htx = (BT(i, 9) & 0x08u) != 0; (void)hf;
+    diag.hz=X.hz; diag.grp=BT(i,5);
+    diag.rom=cal_bias_default((int)diag.grp);
     X.vd_f = 0xFFFFu; X.vd_cut = (uint16_t)vd_thr(C[0x18E]);
     if (!ana_read(300)) return key_fail(O705_TXR_SUBCPU, "no analog report from the sub-CPU");
     if (X.thml < THML_LO || X.thml > THML_HI || X.level >= 3) return key_fail(O705_TXR_THML, "PA thermistor / temperature");
@@ -1255,10 +1680,15 @@ static int key_up_a(void)
     /* sub-CPU mode 0, PLL, frequency (TX bit clear) */
     X.btg_sent = 0xFFu;                     /* (20261216v07: set again below for a headset key) */
     X.sub0 = 1;
+#if BI_OWNER_BENCH
+    /* Preserve stock operating mode, key thresholds and backlight. */
+    (void)F_A1;
+#else
     if (sub_tx(F_A1, sizeof F_A1) != SUB_OK) return key_fail(O705_TXR_SUBCPU, "FB A1 A1 FE not taken");
     sub_backlight(tx_bl_level ? tx_bl_level : 1);
     pause_us(10000);
     for (int k = 0; k < 6; k++) if (sub_rx(rep, 3000, 0, 0, 0) == 0) break;
+#endif
     pll[2] = X.hz < 25000000u ? 0x07 : 0x03;
     f_freq(f, X.hz, 0);
     if (sub_tx(pll, 4) != SUB_OK || sub_tx(f, sizeof f) != SUB_OK) return key_fail(O705_TXR_SUBCPU, "PLL / frequency frame not taken");
@@ -1327,13 +1757,62 @@ static int key_up_a(void)
     rfp_lend();
     if (rfb_reopen() != RFB_OK) return key_fail(O705_TXR_FAULT, "RF / PA bus not available");
     if (!X.voice) X.micbs_rx = 0;                                  /* v22: CW / TUNE: MICBS 0 as stock (micbs_poll sets it again in receive) */
-    memset(X.dac, 0, sizeof X.dac); if (X.micbs_rx) X.dac[DM][CH_MICBS] = 255;     /* v22: MICBS held (TX enabled, voice mode): never 0 between the overs */
-    for (int c = DM; c <= DP; c++) { dac_word(c, 9, 0); dac_word(c, 12, 0xFF); dac_word(c, 15, 0xFF); }
-    for (int ch = 1; ch <= 8; ch++) { dac_word(DM, (unsigned)ch, ch == CH_MICBS && X.micbs_rx ? 255u : 0u); dac_word(DP, (unsigned)ch, 0); }
+#if BI_OWNER_BENCH && BI_USB_ONESHOT
+    if (primed) {
+        if ((local_ref ? (!owner_mic_edge() || !local_target() || usb_running()) :
+             (!usb_running() || !owner_debug_active())) || !owner_source_held() ||
+            !X.micbs_rx || X.txbit || tras_on || !owner_tx_profile() || ota_busy())
+            return key_fail(O705_TXR_ABORT,"RX target expired");
+        values(X.hz,X.pct,X.vd_f,X.level>=2?C[0x5E + 8*tgrp(i)+5]:0,0,&v);
+        if (v.pocv!=pre_poc || v.iccv!=pre_icc) return key_fail(O705_TXR_ABORT,"RX target changed");
+        /* The stock dirty-channel writer retains the RX reference. Do not
+         * reinitialize both DACs or pulse the receive filters through zero
+         * at PTT. This is only valid within one continuous RESL epoch. */
+        unsigned dm=(1u<<CH_POCV)|(1u<<CH_DRIV)|(1u<<CH_ICCV);
+        unsigned dp=(1u<<CH_FIDV)|(1u<<CH_DIDV);
+        if (!pre_epoch || rfp_epoch()!=pre_epoch || (dac_valid[DM]&dm)!=dm ||
+            (dac_valid[DP]&dp)!=dp || X.dac[DM][CH_POCV]!=pre_poc ||
+            X.dac[DM][CH_ICCV]!=pre_icc || X.dac[DM][CH_DRIV] ||
+            X.dac[DP][CH_FIDV] || X.dac[DP][CH_DIDV])
+            return key_fail(O705_TXR_FAULT,"RX reference lost");
+        /* The RX owner also writes filter DACs. Do not use cached values
+         * for them. Explicitly write and check the three zero outputs. */
+        dac_valid[DM]&=dm; dac_valid[DP]=0;
+        if (dac_word(DM,CH_DRIV,0) || dac_word(DP,CH_FIDV,0) ||
+            dac_word(DP,CH_DIDV,0) || dac_word(DM,CH_MICBS,255))
+            return key_fail(O705_TXR_FAULT,"DAC zero check");
+        pre_ms=tick_ms-primed_at;
+        log_printf("pa34: reference age=%u ms, source=%s",pre_ms,local_ref?"mic":"USB");
+    } else
+#endif
+    {
+        dac_valid[DM]=dac_valid[DP]=0;
+        if (dac_setup(DM) || dac_setup(DP) || dac_idle(0))
+            return key_fail(O705_TXR_FAULT,"DAC init transfer");
+    }
     rx_pins(1);
     values(X.hz, X.pct, X.vd_f, X.level >= 2 ? C[0x5E + 8 * tgrp(i) + 5] : 0u, 0, &v);
-    dac_set(DM, CH_ICCV, v.iccv); dac_set(DP, CH_VUT1V, v.vut1); dac_set(DP, CH_VUT2V, v.vut2); dac_set(DP, CH_TRAPV, v.trapv);
-    dac_set(DM, CH_POCV, v.pocv);
+    if (dac_set(DM,CH_ICCV,v.iccv) || dac_set(DP,CH_VUT1V,v.vut1) || dac_set(DP,CH_VUT2V,v.vut2) ||
+        dac_set(DP,CH_TRAPV,v.trapv) || dac_set(DM,CH_POCV,v.pocv))
+        return key_fail(O705_TXR_FAULT,"DAC preparation transfer");
+#if BI_OWNER_BENCH && BI_USB_ONESHOT
+    if (overlap) {
+        uint32_t prepared=tick_ms;
+        if (X.dac[DM][CH_DRIV] || X.dac[DP][CH_FIDV] || X.dac[DP][CH_DIDV] || X.txbit || tras_on)
+            return key_fail(O705_TXR_FAULT,"RX preparation state");
+        while (tick_ms-X.t_micbs<300u) {
+            if (!owner_source_held() || !X.enable || !usb_running() || ota_busy())
+                return key_fail(O705_TXR_ABORT,"RX preparation cancelled");
+            pause_us(1000);
+        }
+        int why=O705_TXR_SUBCPU;
+        if (hold_alive(&why)<=0) return key_fail(why,"RX preparation analog");
+        if (!owner_source_held() || !usb_running() || !X.enable || !owner_tx_profile() ||
+            X.hz!=vfo_tx_hz() || X.hz!=rx_tuned_hz() || !owner_tx_band(X.hz) || ota_busy())
+            return key_fail(O705_TXR_ABORT,"RX preparation expired");
+        log_printf("pa31: RX target dwell %u ms, drive and bias zero",tick_ms-prepared);
+    }
+#endif
     (void)ptx; (void)rf; (void)htx; (void)t; (void)f;
     if (!S.key && S.dly && tras_on && tick_ms - S.t_up < S.dly) return KEY_PEND;   /* 20261218v29: the TX delay is not over: key_fin() from tx_poll */
     return key_fin_a();
@@ -1357,19 +1836,43 @@ static int key_fin_a(void)                  /* 20261218v29: (from key_up, or onc
         for (t = ms_now(); !pll_locked() && ms_now() - t < 300u; ) pause_us(500);
         if (!pll_locked()) return key_fail(O705_TXR_UNLOCK, "PLL not locked (UNLK low for 300 ms): not keyed");
     }
+    diag.pll=elapsed();
     for (int k = 0; k < 8; k++) if (sub_rx(rep, 3000, 0, 0, 0) == 0) break;     /* reports the frames above asked for (identity) read first */
+#if BI_OWNER_BENCH
+    int why_ana=O705_TXR_SUBCPU;
+    if (hold_alive(&why_ana)<0) return key_fail(why_ana,"stock PA sample failed");
+    if (!owner_source_held() || !X.enable || !owner_tx_band(X.hz) ||
+        !owner_tx_profile() || X.hz!=vfo_tx_hz() || X.hz!=rx_tuned_hz() || ota_busy())
+        return key_fail(O705_TXR_ABORT,"PTT or frequency changed during setup");
+#else
     if (hold_enable()) return key_fail(O705_TXR_SUBCPU, X.why);
+#endif
     ptx = frames(i, 1, rf);
     values(X.hz, X.pct, X.vd_f, X.level >= 2 ? C[0x5E + 8 * tgrp(i) + 5] : 0u, 1, &v);
+#if BI_OWNER_BENCH
+    /* New supply/thermal sample may impose a lower limit than the one
+     * computed during preparation. Never raise that initial target here. */
+#if BI_USB_ONESHOT
+    fm39_start(&v);
+#endif
+    if (v.pocv<X.dac[DM][CH_POCV] && dac_set(DM,CH_POCV,v.pocv))
+        return key_fail(O705_TXR_FAULT,"APC limit refresh");
+#endif
     if (rf_frame(rf)) return key_fail(O705_TXR_FAULT, "RF / PA bus: transmit frame");
+    diag.rf=elapsed();
     pause_us(800);
     t = ms_now();
-    if (htx) pa_frame(ptx, PA1_HTX_S, 0); else if (ptx != X.pa0) pa_frame(ptx, 0, 0);
+    if (pa_frame(ptx,htx?PA1_HTX_S:0,0)) return key_fail(O705_TXR_FAULT,"PA select transfer");
+    diag.pa=elapsed();
     pause_us(400);
-    dac_set(DP, CH_VUT1V, v.vut1); dac_set(DP, CH_VUT2V, v.vut2);
-    dac_set(DM, CH_DRIV, v.driv); dac_set(DP, CH_FIDV, v.fidv); dac_set(DP, CH_DIDV, v.didv);
-    mic_blank();                                                   /* v15: the mic PTT line is not judged while the switching settles */
-    if (X.voice) dac_set(DM, CH_MICBS, 255);                      /* v12: IC261 (mic power regulator, CTRL via R268) on in a voice mode (SM p81; stock FUN_2011b538) */
+    diag.fid=v.fidv; diag.did=v.didv; diag.icc=X.dac[DM][CH_ICCV];
+    diag.poc=X.dac[DM][CH_POCV]; diag.drv=v.driv;
+    if (dac_set(DP,CH_VUT1V,v.vut1) || dac_set(DP,CH_VUT2V,v.vut2) ||
+        dac_set(DM,CH_DRIV,v.driv) || dac_set(DP,CH_FIDV,v.fidv) || dac_set(DP,CH_DIDV,v.didv))
+        return key_fail(O705_TXR_FAULT,"PA bias transfer");
+    mic_blank();
+    if (X.voice && dac_set(DM,CH_MICBS,255)) return key_fail(O705_TXR_FAULT,"MICBS transfer");
+    diag.bias=elapsed();
     pause_us(600);
     rx_pins(0);
     /* state 2: the interlocks take over from here */
@@ -1379,20 +1882,46 @@ static int key_fin_a(void)                  /* 20261218v29: (from key_up, or onc
     X.mic_held = 0; X.mic_short = 0; X.mon_dbg = 0;                /* (v17: X.tone kept: set above by `tx key <s> tone`) */
     X.pk300_ok = 0; X.pk300 = X.pk300_t = X.pklate = X.pklate_t = X.pklate_n = X.late_polls = X.late_vox = 0; X.mon_peak = X.mon_sp3b = X.mon_mean = X.mon_ms = 0; X.mon_hpm = X.mon_mms = X.mon_agg = X.mon_aggmin = 0; X.mon_pkb = X.mon_bwz = X.mon_rmin = 0; X.mon_gg = X.mon_genv = X.mon_eqw = X.mon_gw = 0; X.mon_blu = X.mon_blpk = 0; X.mon_psw = 0; X.mon_dbg2 = 0; X.mon_vox =X.mon_ramp = X.mon_comp = X.mon_comp_max = 0; X.mon_cl0 = 0; X.mon_cl0_n = X.mon_cl2_n = X.mon_vox_n = X.mon_polls = 0; X.mon_step = 0xFFu; X.mon_late = X.mon_odd = 0; X.mon_slkm = 0;
     X.timeout_ms = X.timeout_s * 1000u;
+#if BI_OWNER_BENCH
+    if (X.timeout_ms>60000u || !X.timeout_ms) X.timeout_ms=60000u;
+#if BI_USB_ONESHOT
+    if (usb_running() && X.timeout_ms>1500u) X.timeout_ms=1500u;
+#endif
+    if (!owner_source_held() || (X.hz>=25000000u && !pll_locked()))
+        return key_fail(O705_TXR_ABORT,"PTT released or PLL unlocked");
+#endif
     if (X.mode == TXMODE_TUNE && X.timeout_ms > TUNE_MAX_MS) X.timeout_ms = TUNE_MAX_MS;   /* v04 (owner): the carrier at most 10 s, whatever keyed it (touch / console / API) */
+#if BI_OWNER_BENCH && BI_USB_ONESHOT
+    if (mic_edge && !usb_running()) {
+        mic_freq=X.hz; mic_pct=X.pct; mic_pre=pre_ms; mic_mode=X.mode;
+        last_mic.dv=ov_claim; last_mic.pre_analog=pre_alc;
+        last_mic.at_gate=X.alc; last_mic.vd=X.vd_f; last_mic.writes=diag.writes;
+        mic_seq=tick_ms|1u;
+    }
+#endif
     X.t_on = X.t_ana = X.t_dsp = X.t_fast = tick_ms;
+#if BI_OWNER_BENCH
+    dmr_adc.peak = dmr_adc.pair = dmr_adc.previous = dmr_adc.samples = 0;
+    dmr_adc.active = ov_claim == VDMR;
+#endif
     X.keyok = 1; X.drop = 0;
     X.hw = HW_KEYED;
     REG32(GPIO_PSR(4)) = ((uint32_t)B_SCTXS << 16) | B_SCTXS;
+    diag.gate=elapsed();
     if (put(X.w_tx2)) return key_fail(O705_TXR_DSP, "key word (state 2) not taken");
     if (X.mode != TXMODE_TUNE && X.w58 != X.saved[22] && put(X.w58)) return key_fail(O705_TXR_DSP, "word 58 (mic gain) not taken");   /* (stock: after state 2) */
     pause_us(4000);
     if (X.hw != HW_KEYED) return 0;                                /* (an interlock already acted) */
     if (put(X.w_tx3)) return key_fail(O705_TXR_DSP, "key word (state 3) not taken");
+    diag.mod=elapsed();
     if (txa_src) txa_key(1);                                       /* 20261218: the stream from the CPU, from the modulation-on word */
     else txa_key_cap();                                            /* 20261225 (issue 7): the recorder takes DCX_REC while keyed (SSIF0, zeros on DCR_PLAY) */
+#if BI_OWNER_BENCH
+    if (ov_claim && (!txa_src || !txa_streaming() || ov_bad))
+        return key_fail(O705_TXR_DSP,"digital audio DMA not ready");
+#endif
     X.w00key = X.w_tx3; X.t_w00 = ms_now();
-    if (htx) { while (ms_now() - t < 11u) pause_us(500); pa_frame(ptx, 0, 0); }
+    if (htx) { while (ms_now() - t < 11u) pause_us(500); if (pa_frame(ptx,0,0)) return key_fail(O705_TXR_FAULT,"PA coil release"); }
     rfb_close();
     X.keys++;
     X.flags = (uint8_t)txflags(X.hz); X.dirty = 1;                 /* v19: the warning, never a refusal (EV_TX_STATE flags with the ON state) */
@@ -1417,16 +1946,24 @@ static void retune_power(void)
 {
     struct vals v;
     values(X.hz, X.pct, X.vd_f, X.level >= 2 ? C[0x5E + 8 * tgrp(X.band) + 5] : 0u, 1, &v);
-    if (rfb_reopen() != RFB_OK) return;
-    dac_set(DM, CH_POCV, v.pocv); dac_set(DM, CH_DRIV, v.driv);
+    if (rfb_reopen()!=RFB_OK) { (void)path_error(52); return; }
+    diag.updates++;
+#if BI_OWNER_BENCH && BI_USB_ONESHOT
+    /* Supply changes or protection folds can always lower the target. */
+    if (fm39_cap && v.pocv>fm39_cap) v.pocv=fm39_cap;
+#endif
+    if (dac_set(DM, CH_POCV, v.pocv)) { rfb_close(); return; }
+    dac_set(DM, CH_DRIV, v.driv);
     rfb_close();
 }
 static void retune_bias(void)               /* 20261221: `tx bias` while keyed in that group: FIDV / DIDV at once */
 {
     struct vals v;
     values(X.hz, X.pct, X.vd_f, X.level >= 2 ? C[0x5E + 8 * tgrp(X.band) + 5] : 0u, 1, &v);
-    if (rfb_reopen() != RFB_OK) return;
-    dac_set(DP, CH_FIDV, v.fidv); dac_set(DP, CH_DIDV, v.didv);
+    if (rfb_reopen()!=RFB_OK) { (void)path_error(52); return; }
+    diag.updates++;
+    if (dac_set(DP, CH_FIDV, v.fidv)) { rfb_close(); return; }
+    dac_set(DP, CH_DIDV, v.didv);
     rfb_close();
 }
 static unsigned idl_ma(unsigned idl) { return idl * 1000u / 780u; }
@@ -1508,7 +2045,14 @@ static void ka_after(uint32_t ms)           /* the FD 31 keep-alive if ms have p
     ka_busy = 1;
     unsigned vd0 = X.vd_f, lv0 = X.level; uint32_t t0 = tick_ms; uint8_t pv; uint32_t c0 = sect_in(RT_P_KA, &pv);
     int why = O705_TXR_SUBCPU, got = hold_alive(&why);
-    if (got > 0) { X.t_ana = tick_ms; if (X.vd_f != vd0 || X.level != lv0) retune_power(); }
+    if (got > 0) {
+        X.t_ana = tick_ms;
+        int update = X.vd_f != vd0 || X.level != lv0;
+#if BI_OWNER_BENCH && BI_USB_ONESHOT
+        if (fm39_step()) update=1;
+#endif
+        if (update && X.hw==HW_KEYED && !X.unkeying) retune_power();
+    }
     else if (got < 0) drop_irq(why);
     ka_ms_acc += tick_ms - t0;              /* (mon_batch() reports its own time without these) */
     sect_out(RT_P_KA, c0, pv);
@@ -1526,6 +2070,10 @@ static int cl_take(uint32_t v)              /* 20261216v01: a class-0 / class-2 
         uint8_t vox = (uint8_t)(v >> 5 & 1u);
         if (vox && !X.mon_vox) X.mon_vox_n++;
         X.mon_vox = vox; if (v & 0x8000u) X.mon_ramp = 1;
+#if BI_OWNER_BENCH && BI_USB_ONESHOT
+        if ((v&0x8000u) && !pa_ramp_ms && X.hw==HW_KEYED && !X.unkeying)
+            pa_ramp_ms=(uint16_t)(1u+tick_ms-X.t_on); /* zero = not observed */
+#endif
         X.mon_cl0 = v; X.mon_cl0_n++;
         return 1;
     }
@@ -1865,6 +2413,20 @@ int tx_command(uint16_t type, const uint8_t *p, uint16_t n, int *detail)
     switch (type) {
     case O705_MSG_TX_ARM: {
         const struct o705_tx_arm *a = (const void *)p;
+#if BI_OWNER_BENCH
+        if (!X.enable ||
+#if BI_USB_ONESHOT
+            (usb_running() ? (!ub_alive() || UB.once || a->mode!=UB.mode ||
+                UB.pct>10 || a->power_max_pct!=UB.pct || X.st || ov_claim!=(int)UB.dv) :
+             (!owner_source_held() || a->power_max_pct!=owner_usb_pct())) ||
+#else
+            !owner_source_held() ||
+#endif
+            !owner_voice_mode(a->mode) ||
+            a->rsv[0] || a->rsv[1] || !a->power_max_pct || X.st==2) {
+            *detail=O705_TXR_BAN;return O705_EDENIED;
+        }
+#endif
         if (a->power_max_pct > 100 || a->band_lo_hz > a->band_hi_hz) return O705_EINVAL;
         if (ota_busy()) { *detail = O705_TXR_STATE; log_printf("tx: ARM refused: a firmware update is running"); return O705_EDENIED; }   /* 20261224 (ota.c): before every other check */
         if (!X.enable) { *detail = O705_TXR_BAN; X.reason = O705_TXR_BAN; X.dirty = 1; return O705_EDENIED; }
@@ -1888,6 +2450,19 @@ int tx_command(uint16_t type, const uint8_t *p, uint16_t n, int *detail)
         if (!X.enable) { *detail = O705_TXR_BAN; return O705_EDENIED; }
         if (ota_busy() && X.st != 2) { *detail = O705_TXR_STATE; log_printf("tx: PTT refused: a firmware update is running"); return O705_EDENIED; }   /* 20261224 (ota.c) */
         if (X.st == 0) { *detail = O705_TXR_STATE; return O705_EDENIED; }
+#if BI_OWNER_BENCH
+#if BI_USB_ONESHOT
+        if (usb_running()) {
+            if (UB.once || q->rsv!=O705_PTT_SRC_EXT || X.st!=1 || !owner_source_held()) {
+                *detail=O705_TXR_BAN; return O705_EDENIED;
+            }
+            UB.once=1;
+        } else
+#endif
+        if (q->rsv!=O705_PTT_SRC_MIC || !owner_source_held() || X.st!=1) {
+            *detail=O705_TXR_BAN;return O705_EDENIED;
+        }
+#endif
         if (q->rsv == O705_PTT_SRC_MIC && !(mic_ok && mic_st)) { *detail = O705_TXR_STATE; return O705_EDENIED; }   /* v12: the mic PTT is not pressed */
         if (q->rsv == O705_PTT_SRC_BT && !(tx_bt_link && bt_lat)) { *detail = O705_TXR_STATE; return O705_EDENIED; }   /* 20261216v05: the headset PTT does not ask */
         if (q->rsv == O705_PTT_SRC_SEND && !send_asks()) { *detail = O705_TXR_STATE; return O705_EDENIED; }        /* 20261218v29: the SEND jack is not closed */
@@ -1992,6 +2567,296 @@ void tx_send_load(void)
     log_printf("tx: SEND jack: output %s, input %s, TX delay HF %u / 50 MHz %u / 144 MHz %u / 430 MHz %u ms; aviation band 108-137 MHz TX %s", S.out ? "on" : "off", S.in ? "on" : "off", S.d[0], S.d[1], S.d[2], S.d[3], S.air ? "UNLOCKED (txair=1)" : "blocked");
     log_printf("tx: band plan: %s (region %u%s, warning only)", o705_region_name(tx_reg), (unsigned)tx_reg, tx_reg == tx_reg_def() ? ", the default of this radio" : "");
 }
+#if BI_OWNER_BENCH
+#if BI_USB_ONESHOT
+static int ub_fixed(void)
+{
+    return owner_voice_mode(X.rx_mode) && X.timeout_s>=3 && X.timeout_s<=60 && !S.out &&
+        !S.pend && !S.in_key && !tras_on && !send_raw && !send_st &&
+        mic_ok && !mic_raw && !mic_st && !ota_busy() && !tx_bt_link &&
+        owner_tx_profile() && owner_calibrated() && owner_tx_band(vfo_tx_hz()) &&
+        rx_tuned_hz()==vfo_tx_hz() && usbcdc_dtr(0);
+}
+static int ub_safe_rx(void)
+{
+    return ub_fixed() && !X.st && !X.enable && X.hw==HW_IDLE &&
+        owner_tx_path() && !ov_claim && !txa_is_open() && !txa_play_running();
+}
+static int ub_same(void)
+{
+    return ub_alive() && ub_fixed() && X.rx_mode==UB.mode && vfo_tx_hz()==UB.hz &&
+        owner_usb_match(UB.dv,UB.pct,UB.mode,UB.hz);
+}
+/* A short RF bus loan like MICBS. Keep the RX filters selected. Never
+ * hold the bus while waiting for host input. Always zero the output controls
+ * before writing the reference. A failed transfer disarms the session. */
+static int ub_reference(unsigned target)
+{
+    int err=0;
+    rfp_lend();
+    if (rfb_reopen()!=RFB_OK) err=1;
+    else {
+        if (target && (dac_setup(DM) || dac_setup(DP))) err=1;
+        err |= dac_word(DM,CH_DRIV,0);
+        err |= dac_word(DP,CH_FIDV,0);
+        err |= dac_word(DP,CH_DIDV,0);
+        /* Same EEPROM current limit as normal TX. Apply before APC, remove last.
+         * No change to drive, bias, physical gates or protection thresholds. */
+        if (target) err |= dac_word(DM,CH_ICCV,err?0:pre_icc);
+        err |= dac_word(DM,CH_POCV,err?0:target);
+        if (!target || err) err |= dac_word(DM,CH_ICCV,0);
+        rfb_close();
+    }
+    if (rfp_resume()) err=1;
+    pre_epoch=target && !err ? rfp_epoch() : 0;
+    if (target) pre_alc=X.alc; /* Last sub-CPU sample before reference setup */
+    return !err && (!target || pre_epoch);
+}
+#include "standby34.inc"
+static int ub_prepare(void)
+{
+    int why=0;
+    struct vals v;
+    if (!ub_safe_rx() || !ub_same() || !owner_debug_active() || !owner_usb_home() ||
+        !owner_voice_mode(UB.mode) || UB.dv>3 || !UB.pct || UB.pct>10 ||
+        UB.hz<1800000u || !owner_tx_band(UB.hz) || X.txbit || P.idle ||
+        S.dly || S.key || !rx_running()) return 0;
+    C=cal_get();
+    X.vd_f=0xffffu; X.vd_cut=(uint16_t)vd_thr(C[0x18E]);
+    if (hold_alive(&why)<=0 || X.level>=2) return 0;
+    values(UB.hz,UB.pct,X.vd_f,0,0,&v);
+    if (!v.pocv || !v.iccv || v.iccv==255 || !ub_same()) return 0;
+    micbs_rx(1);
+    if (!X.micbs_rx || !ub_same()) return 0;
+    pre_poc=v.pocv; pre_icc=v.iccv;
+    primed=1;
+    if (!ub_reference(pre_poc)) { debugging=0;return 0; }
+    primed_at=tick_ms;
+    return ub_safe_rx() && ub_same() && !X.txbit && !tras_on;
+}
+static void ub_end(int reason)
+{
+    if (!UB.phase) return;
+    int live=usb_running();
+    if (live) {
+        X.enable=0; X.dirty=1;
+        if (X.st==2 || X.hw==HW_KEYED || X.hw==HW_DROPPED)
+            unkey(X.hw==HW_DROPPED?(int)X.drop:reason,"USB test end");
+        if (X.st) set_st(0,reason,"USB test disarmed");
+    }
+    if (primed) {
+        primed=0;
+        if (X.hw==HW_IDLE && !ub_reference(0)) {
+            debugging=0; X.reason=O705_TXR_FAULT;
+        }
+        X.micbs_kick=1;
+    }
+    if (reason && live) debugging=0;
+    UB.phase=UB_OFF;
+    log_printf("tx: USB test end %u, request %u, keyed %u",reason,UB.id,UB.seen);
+}
+/* Volatile local consent is bound to one USB session. Only the panel may grant it. */
+int owner_debug_set(int on)
+{
+    if (!on) {
+        debugging=0;
+        ub_end(O705_TXR_ABORT);
+        return 1;
+    }
+    if (!usbcdc_configured() || UB.phase || X.enable || X.st || mic_raw || mic_st ||
+        X.hw!=HW_IDLE || !owner_tx_profile() || ota_busy()) return 0;
+    local_clear();
+    debug_link=usb_test_disconnects;
+    debugging=1;
+    return 1;
+}
+unsigned owner_usb_request(void)
+{
+    return (UB.phase==UB_WAIT || UB.phase==UB_OK) && ub_alive() ? UB.id : 0;
+}
+int owner_usb_phase(void) { return (int)UB.phase; }
+void owner_usb_cancel(uint32_t id)
+{
+    if (id && UB.id==id) ub_end(O705_TXR_ABORT);
+}
+int owner_usb_confirm(uint32_t id)
+{
+    if (UB.phase!=UB_WAIT || !id || UB.id!=id || !ub_safe_rx() || !ub_same()) {
+        owner_usb_cancel(id); return 0;
+    }
+    UB.phase=UB_OK;
+    UB.expires=tick_ms+20000u;
+    log_printf("tx: USB test %u panel confirmed",id);
+    return 1;
+}
+static void ub_poll(void)
+{
+    if (!UB.phase || X.hw==HW_DROPPED) return;
+    if (!ub_same() || (primed && (!owner_debug_active() ||
+        (UB.phase==UB_READY && !ub_safe_rx())))) { ub_end(O705_TXR_ABORT);return; }
+    if (UB.phase==UB_WAIT) return;
+    if (UB.phase==UB_OK) {
+        if (owner_usb_home() && ub_safe_rx()) UB.phase=UB_READY;
+        return;
+    }
+    if (!owner_usb_home()) { ub_end(O705_TXR_ABORT);return; }
+    if (UB.phase==UB_READY) return;
+    if (X.hw==HW_KEYED) {
+        UB.seen=1;
+        if (tick_ms-X.t_on>=1250u) ub_end(0);
+    } else if (UB.seen || !X.enable || tick_ms-UB.fired>=650u) {
+        ub_end(O705_TXR_ABORT);
+    }
+}
+static int ub_cmd(const char *args,const char *op)
+{
+    char wanted[40];
+    snprintf_(wanted,sizeof wanted,"%s %u",op,UB.id);
+    return !strcmp(args,wanted);
+}
+void owner_usb_console(const char *args,char *reply,int cap)
+{
+    unsigned dv=owner_usb_mode(), pct=owner_usb_pct();
+    int prepare=!strcmp(args,"prepare");
+    int ok=0;
+    ub_poll();
+    if (!strcmp(args,"status")) ok=1;
+    else if (!strcmp(args,"stop")) { ub_end(O705_TXR_ABORT); ok=1; }
+    else if (!UB.phase && !X.enable && X.hw==HW_IDLE && owner_debug_active() &&
+             diag.id && diag.id==UB.id && !strcmp(args,"pa")) {
+        snprintf_(reply,cap,"PA705/1 id=%u hz=%u g=%u rom=%u fid=%u did=%u icc=%u poc=%u drv=%u err=%u first=%u writes=%u upd=%u rx=%u",
+                  diag.id,diag.hz,diag.grp,diag.rom,diag.fid,diag.did,diag.icc,diag.poc,diag.drv,
+                  diag.errors,diag.first,diag.writes,diag.updates,diag.recovered);
+        return;
+    } else if (!UB.phase && !X.enable && X.hw==HW_IDLE && owner_debug_active() &&
+               diag.id && diag.id==UB.id && !strcmp(args,"timing")) {
+        snprintf_(reply,cap,"TIME705/1 id=%u pll=%u rf=%u pa=%u bias=%u gate=%u mod=%u end=%u pre=%u ref=%u",
+                  diag.id,diag.pll,diag.rf,diag.pa,diag.bias,diag.gate,diag.mod,diag.end,pre_ms,pre_poc);
+        return;
+    } else if (!UB.phase && !X.enable && X.hw==HW_IDLE && owner_debug_active() &&
+               mic_seq && !strcmp(args,"riseinfo")) {
+        snprintf_(reply,cap,"MIC705/1 id=%u dv=%u pre=%u before=%u gate=%u vd=%u writes=%u",
+            mic_seq,last_mic.dv,mic_pre,last_mic.pre_analog,last_mic.at_gate,last_mic.vd,last_mic.writes);
+        return;
+    } else if (!UB.phase && !X.enable && X.hw==HW_IDLE && owner_debug_active() &&
+               mic_seq && !strncmp(args,"rise ",5) &&
+               args[5]>='0' && args[5]<='5' && args[6]>='0' && args[6]<='9' && !args[7]) {
+        unsigned i=10u*(args[5]-'0')+args[6]-'0';
+        volatile struct rise35 *v=&mic_curve[i];
+        snprintf_(reply,cap,"RISE705/1 id=%u hz=%u p=%u m=%u pre=%u ms=%u n=%u fwd=%u ref=%u dr=%u alc=%u drv=%u poc=%u icc=%u",
+            mic_seq,mic_freq,mic_pct,mic_mode,mic_pre,i*25u,v->n,v->fwd,v->ref,v->id,v->alc,v->drv,v->poc,v->icc);
+        return;
+    } else if (!UB.phase && !X.enable && X.hw==HW_IDLE && owner_debug_active() &&
+               UB.seen && adc_id==UB.id && !strncmp(args,"ctrl ",5) &&
+               args[5]>='0' && args[5]<='5' && args[6]>='0' && args[6]<='9' && !args[7]) {
+        unsigned i=10u*(args[5]-'0')+args[6]-'0';
+        volatile struct pa_ctrl *u=&pa_ctrl[i];
+        snprintf_(reply,cap,"CTRL705/1 id=%u ms=%u n=%u alc=%u vd=%u poc=%u drv=%u chg=%u ramp1=%u ana=%u icc=%u lim=%u at=%u",
+            adc_id,25u*i,pa_wave[i].n,u->alc,u->vd,u->poc,u->drv,u->changes,u->ramp,u->analog,u->icc,u->lim,u->at);
+        return;
+    } else if (!UB.phase && !X.enable && X.hw==HW_IDLE && owner_debug_active() &&
+               UB.seen && adc_id==UB.id && !strncmp(args,"wave ",5) &&
+               args[5]>='0' && args[5]<='5' && args[6]>='0' && args[6]<='9' && !args[7]) {
+        unsigned i=10u*(args[5]-'0')+(args[6]-'0');
+        volatile struct usb_window *w=&pa_wave[i];
+        snprintf_(reply,cap,"WAVE705/1 id=%u ms=%u n=%u fwd=%u ref=%u drain=%u",adc_id,25u*i,w->n,w->fwd,w->ref,w->drain);
+        return;
+    }
+    else if (!strncmp(args,"meter ",6) && args[6]>='0' && args[6]<='5' && !args[7] &&
+             !UB.phase && !X.enable && owner_debug_active() && adc_id==UB.id && UB.seen) {
+        unsigned i=args[6]-'0';
+        volatile struct usb_window *w=&usb_adc[i];
+        snprintf_(reply,cap,"METER705/1 id=%u window=%u n=%u fwd=%u ref=%u drain=%u",
+                  adc_id,i,w->n,w->fwd,w->ref,w->drain);
+        return;
+    }
+    else if (!strcmp(args,"debug")) ok=owner_debug_active();
+    else if (!strcmp(args,"close")) ok=owner_debug_set(0);
+    else if (owner_debug_active() && !UB.phase && owner_usb_home() &&
+             !X.enable && !X.st && X.hw==HW_IDLE && !mic_raw && !mic_st && !ota_busy() &&
+             !strncmp(args,"voice ",6) && args[6]>='0' && args[6]<='3' && !args[7]) {
+        owner_debug_voice(args[6]-'0');
+        dv=owner_usb_mode(); ok=dv==(unsigned)(args[6]-'0');
+    }
+    else if (owner_debug_active() && !UB.phase && owner_usb_home() &&
+             !X.enable && !X.st && X.hw==HW_IDLE && !mic_raw && !mic_st && !ota_busy() &&
+             !strncmp(args,"power ",6) && ((!strcmp(args+6,"10")) ||
+              (args[6]>='1' && args[6]<='9' && !args[7]))) {
+        owner_debug_power(args[7]?10:args[6]-'0');
+        pct=owner_usb_pct(); ok=1;
+    }
+    else if ((!strcmp(args,"request") || ((!strcmp(args,"cycle") || prepare) && owner_debug_active())) && !UB.phase && ub_safe_rx() && owner_usb_home() &&
+             owner_usb_match(dv,pct,X.rx_mode,vfo_tx_hz())) {
+        local_clear();
+        ub_link=usb_test_disconnects;
+        UB.mode=X.rx_mode; UB.hz=vfo_tx_hz();
+        UB.id=++ub_sequence; UB.dv=dv; UB.pct=pct; UB.seen=UB.once=0;
+        UB.expires=tick_ms+90000u; UB.host_until=tick_ms+2000u;
+        UB.phase=UB_WAIT;
+        pre_ms=pre_poc=pre_icc=0;
+        if (!strcmp(args,"cycle") || prepare) {
+            UB.phase=UB_READY;
+            UB.expires=tick_ms+3000u;
+            if (prepare && !ub_prepare()) { ub_end(O705_TXR_ABORT);goto result; }
+        }
+        ok=1;
+    } else if (UB.phase && ub_cmd(args,"keep") && ub_alive()) {
+        UB.host_until=tick_ms+(usb_running()?500u:2000u); ok=1;
+    } else if (UB.phase==UB_READY && ub_cmd(args,"start") && ub_safe_rx() &&
+               ub_same() && owner_usb_home()) {
+        UB.fired=tick_ms; UB.host_until=tick_ms+750u; UB.expires=tick_ms+2300u;
+        for (int k=0;k<6;k++) usb_adc[k]=(struct usb_window){0};
+        for (int k=0;k<60;k++) pa_wave[k]=(struct usb_window){0};
+        for (int k=0;k<60;k++) pa_ctrl[k]=(struct pa_ctrl){0};
+        pa_changes=pa_analog=pa_ramp_ms=0;
+        limit_step=0; limit_bits=0; limit_at=0;
+        adc_id=UB.id;
+        UB.phase=UB_RUN;
+        rfp_ovr_clear();
+        X.enable=1; X.micbs_kick=1; X.reason=0; X.dirty=1;
+        ok=1;
+    }
+result:
+    snprintf_(reply,cap,"TEST705/1 ok=%u id=%u phase=%u dv=%u pct=%u mode=%u hz=%u en=%u rf=%u seen=%u rx=%u why=%u",
+              ok,UB.id,UB.phase,dv,pct,X.rx_mode,vfo_tx_hz(),X.enable,X.hw==HW_KEYED,UB.seen,
+              rx_stock_for_ptt(vfo_tx_hz()),X.reason);
+}
+#endif
+int owner_tx_switch(int on)
+{
+    if(on && atv_inhibit())return O705_EDENIED;
+#if BI_USB_ONESHOT
+    if (UB.phase) {
+        ub_end(O705_TXR_ABORT);
+        if (on) return O705_EDENIED;
+    }
+#endif
+#if BI_USB_ONESHOT
+    if (on && (owner_debug_active() || mic_raw || mic_st || X.st || X.hw!=HW_IDLE)) return O705_EDENIED;
+    mic_lock=!on;
+    if (on) return O705_OK;
+    if (X.hw==HW_IDLE) local_clear();
+#endif
+    if (on && (
+#if BI_USB_ONESHOT
+        owner_debug_active() ||
+#endif
+        !owner_tx_path() || !mic_ok || mic_raw || mic_st || X.hw!=HW_IDLE ||
+               X.st || !ifd_alive() || !owner_tx_band(vfo_tx_hz()) || !owner_voice_mode(X.rx_mode))) {
+        X.reason=O705_TXR_BAN; X.dirty=1;
+        return O705_EDENIED;
+    }
+    if (on) rfp_ovr_clear();
+    X.enable=(uint8_t)!!on;
+    X.micbs_kick=X.enable; X.reason=0; X.dirty=1;
+    if (!on) {
+        if (X.st==2) unkey(O705_TXR_BAN,"TX disabled by panel");
+        else set_st(0,O705_TXR_BAN,"TX disabled by panel");
+    }
+    log_printf("tx: owner hand mic %s, local session only",on?"armed":"off");
+    return O705_OK;
+}
+#endif
 int tx_setting(const char *kv, int put_, char *out, int cap)
 {
     {   /* 20261218v29: the SEND jack - stored keys read here (live values), written through tx_send_check / the store; txdelayx RAM */
@@ -2027,6 +2892,10 @@ int tx_setting(const char *kv, int put_, char *out, int cap)
     if (!strncmp(kv, "txenable", 8) && (kv[8] == '=' || !kv[8])) {
         if (!put_) { snprintf_(out, cap, "txenable=%u", X.enable); return 1; }
         if (kv[9] != '0' && kv[9] != '1') return -O705_EINVAL;
+#if BI_OWNER_BENCH
+        if (kv[9]!='0') return -O705_EDENIED;
+#endif
+        if (boot_path != BOOT_LEGACY_RIG && kv[9] == '1') return -O705_EDENIED;
         if (kv[9] == '1') rfp_ovr_clear();      /* 20261222v95: the receive-word override of `rf ovr` never survives a TX enable (the stock words come back first) */
         X.enable = (uint8_t)(kv[9] == '1');
         X.micbs_kick = X.enable;            /* v23: MICBS on in receive at the next main-loop pass (pre-armed before the first key) */
@@ -2056,6 +2925,9 @@ int tx_setting(const char *kv, int put_, char *out, int cap)
         if (!put_) { snprintf_(out, cap, "txtimeout=%u", X.timeout_s); return 1; }
         while (*s >= '0' && *s <= '9' && v < 10000u) v = v * 10u + (uint32_t)(*s++ - '0');
         if (*s || v < 1u || v > 600u) return -O705_ERANGE;
+#if BI_OWNER_BENCH
+        if (v!=3u && v!=5u && v!=10u && v!=30u && v!=60u) return -O705_ERANGE;
+#endif
         X.timeout_s = v;
         return 1;
     }
@@ -2212,6 +3084,13 @@ static void mic_poll(void)
     }
     if (m) X.mic_held = 0;
     if (m != X.mic_sent) {
+#if BI_OWNER_BENCH && BI_USB_ONESHOT
+        if (m && !X.enable && !X.st && X.hw==HW_IDLE && owner_mic_ready() &&
+            !owner_debug_active() && !mic_blank_on && mic_raw && local_target() && owner_tx_path()) {
+            rfp_ovr_clear();
+            mic_edge=1; X.enable=1; X.dirty=1; X.reason=0;
+        }
+#endif
         struct o705_key e = { O705_KEY_MICPTT, (uint8_t)(m ? O705_KEY_PRESS : O705_KEY_RELEASE), 0 };
         if (rt_event(O705_EV_KEY, &e, sizeof e)) X.mic_sent = m;
     }
@@ -2367,6 +3246,10 @@ static void send_poll(void)
 void tx_poll(void)
 {
     uint32_t now = ms_now();
+#if BI_USB_ONESHOT
+    ub_poll();
+    standby34_poll();
+#endif
     tx_cw_pump();
     if (mon_dump && X.hw != HW_KEYED) mon_dump_step();   /* v25: one line of the last un-key's monitor report a pass */
     relmute_poll();                         /* v21: before mic_poll (the un-key follows only after the 50 ms release debounce) */
@@ -2378,6 +3261,19 @@ void tx_poll(void)
     micbs_poll();                          /* v22: MICBS held while TX is enabled in a voice mode */
     bkin_poll();
     tx_con_poll();
+#if BI_OWNER_BENCH
+    if (X.hw==HW_DROPPED) {
+        X.enable=0; X.dirty=1;
+#if BI_USB_ONESHOT
+        /* 2 waits for a verified local PTT release. No PTT retry. */
+        if (X.drop==O705_TXR_SWR && !mic_lock && !UB.phase && !debugging &&
+            X.keyed_by==KB_MIC && mic_edge && local_ref && !P.idw_req &&
+            !P.fold && !P.idle && !X.txerr && !diag.errors) mic_lock=2;
+        else if (X.drop!=O705_TXR_TIMEOUT && X.drop!=O705_TXR_ABORT) mic_lock=1;
+        UB.phase=UB_OFF; debugging=0; primed=0;
+#endif
+    }
+#endif
     if (X.hw == HW_DROPPED) {
         static const char *const nm[] = { "-", "ban", "band", "PLL unlock", "PA supply", "PA temperature / thermistor", "reflected power (SWR)",
                                           "PA current", "time-out", "sub-CPU silent (no FD 31 answer for 350 ms)", "PTT lease (heartbeat) lost", "fault",
@@ -2389,6 +3285,10 @@ void tx_poll(void)
         else snprintf_(b, sizeof b, "interlock (timer IRQ): %s", r < 15 ? nm[r] : "?");
         X.dwhy[0] = 0;
         unkey(r ? r : O705_TXR_FAULT, b);
+#if BI_OWNER_BENCH && BI_USB_ONESHOT
+        if (mic_lock==2 && (!diag.recovered || diag.errors || X.txerr ||
+            X.hw!=HW_IDLE || X.txbit || tras_on)) mic_lock=1;
+#endif
     }
     if (X.hw == HW_KEYED) {
         int win;
@@ -2400,6 +3300,26 @@ void tx_poll(void)
         mon_dump = 0;                       /* v25: keyed again: the last un-key's monitor lines are dropped (their words were reset) */
         if (X.scope_tx) drain_ka();         /* 20261216v01: frames waiting: read one at a time, keep-alive between (forwarded below) */
         win = fr_window();
+#if BI_OWNER_BENCH && BI_USB_ONESHOT
+        /* Observe the limiter after modulation, separate from the sub-CPU ALC ADC.
+         * At most one read per idle scope window, never from the ADC interrupt.
+         * A zero timestamp means no valid E5F sample, never an inferred gain. */
+        if (usb_running() && X.hw==HW_KEYED && !X.unkeying && X.voice &&
+            win && limit_step<4 && !X.txerr && X.mon_step==0xffu) {
+            static const uint16_t due[]={75,325,725,1075};
+            uint32_t age=tick_ms-X.t_on;
+            if (age>=due[limit_step] && age<1200u) {
+                do ++limit_step; while (limit_step<4 && age>=due[limit_step]);
+                uint32_t d;
+                ka_pre();
+                if (X.hw==HW_KEYED && dbg_val(0xe000005fu,&d) &&
+                    d>=0x00800000u && d<=0x3f800000u) {
+                    limit_at=0;  /* IRQ sees no valid timestamp during replacement. */
+                    limit_bits=d; limit_at=(uint16_t)(tick_ms-X.t_on);
+                }
+            }
+        }
+#endif
         if (now - X.t_w00 >= dsp_ms && (win || now - X.t_w00 >= dsp_ms + FR_WAIT_MS)) {   /* refresh the wanted key word; TXERR watch (23I / 23J / 23K) (20261216v01: in the frame window) */
             uint32_t v; uint8_t pv; uint32_t c0 = sect_in(RT_P_TXREF, &pv);
             X.t_w00 = now;
@@ -2552,6 +3472,10 @@ static int send_describe(char *o, int cap)  /* 20261218v29: `tx send` (also `sen
 }
 int tx_console(const char *arg, char *o, int cap)
 {
+#if BI_OWNER_BENCH
+    (void)arg;
+    return snprintf_(o,cap,"tx: owner local hand mic only");
+#endif
     char w[8]; int i = 0; uint32_t v = 0; const char *p;
     while (*arg == ' ') arg++;
     while (arg[i] && arg[i] != ' ' && i < 7) { w[i] = arg[i]; i++; }
@@ -2819,6 +3743,8 @@ int tx_describe(char *o, int cap)
     return n;
 }
 #else   /* TX_BUILD = 0: the M1 behaviour - every transmit request refused (BAN), nothing of the transmitter linked */
+/* RX-only clients (CI-V, external port, mic keys) read these idle flags. */
+uint8_t tx_dbg_mic, tx_dbg_state;
 void tx_irq(uint32_t now) { (void)now; }
 int tx_command(uint16_t type, const uint8_t *p, uint16_t n, int *detail)
 {

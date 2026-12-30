@@ -174,7 +174,7 @@ static void sql_next(void)
     while (k < 6 && pre[k] <= pmr_sql) k++;
     pmr_sql = pre[k % 6];
     rad_set_sql(pmr_sql); store_int("pmrsql", pmr_sql);
-    rad_say("PMR squelch %d%s", pmr_sql, pmr_sql ? "" : " (open)");
+    rad_say("PMR squelch %d%%%s", rad_percent(pmr_sql), pmr_sql ? "" : " (open)");
 }
 static int busy(void) { return rad_on && rad_sq_open && (!rad_tsql || rad_tone_ok); }
 void pmr_scan_key(void)
@@ -262,7 +262,7 @@ int pmr_bind(int arg, char *o, int cap)
     case 3: if (rad_tx_st == 2) { snprintf_(o, cap, "TX"); return 2; }                       /* state 2 TX (red), 1 BUSY, 0 RX */
             if (busy()) { snprintf_(o, cap, "BUSY"); return 1; }
             snprintf_(o, cap, rad_tsql ? "RX TSQL" : "RX"); return 0;
-    case 4: snprintf_(o, cap, "SQL %d", rad_sql); return 0;
+    case 4: snprintf_(o, cap, "SQL %d%%", rad_percent(rad_sql)); return 0;
     case 5: snprintf_(o, cap, "%s", pmr_scan ? "SCAN ON" : "SCAN"); return pmr_scan;
     case 6: if (rad_tx_st == 2 && (rad_tx_flags & O705_TXF_PMR)) snprintf_(o, cap, "TX 0.5 W max - NOT legal with this radio in the EU");
             else snprintf_(o, cap, "%s", rad_txpmr ? "PMR446 TX unlocked (0.5 W max) - not legal with this radio in the EU"

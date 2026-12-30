@@ -8,7 +8,7 @@ struct app_model app_m = { .rx_status = -1 };
 int app_home_shown;
 
 /* ---- the command queue: a pass may want more commands than the ring has slots (16; the menu's commit alone is 35) */
-#define NQ 128                              /* (20261225: + 3 HM-243 keys micud / mica / micb - 112 dropped 2; issue 12: + the 2 CESSB keys (112 was one short for them alone); M4: + 14 WLAN / Bluetooth keys asked for at start; 20261219 v58: + 8 PMR / FM tone keys - 96 dropped the last 5, the operating state among them) */
+#define NQ 136                              /* (20261225: + 3 HM-243 keys micud / mica / micb - 112 dropped 2; issue 12: + the 2 CESSB keys (112 was one short for them alone); M4: + 14 WLAN / Bluetooth keys asked for at start; 20261219 v58: + 8 PMR / FM tone keys - 96 dropped the last 5, the operating state among them) */
 static struct { uint16_t type, n; uint32_t *seq_out; uint8_t p[O705_PAYLOAD_MAX]; } q[NQ];
 static int q_head, q_n;
 uint32_t app_cmd_drops, app_cmd_sent;
@@ -73,15 +73,63 @@ static char splash_said[41];                /* the splash's progress line as sho
 void app_splash(const char *step)
 {
     static int drawn;
+#if BI_OWNER
+    static const char fwline[] = "Open705CN   beta v1.11.53";
+#else
     static const char fwline[] = "firmware fw " FW_VERSION " " FW_BUILD_ID;
+#endif
     ensure_ui();
     if (step != splash_said) snprintf_(splash_said, sizeof splash_said, "%s", step);
+#if BI_OWNER
+    /* The receiver language may arrive after the first SD event. Refresh
+     * the credits once on a language change, independently of step text. */
+    static int previous_locale, ready;
+    /* Wait for the application to consume the saved language before
+       drawing localized credits. The logo and version appear immediately. */
+    if (streq(step,"receiver starting ...")) ready=1;
+    int locale=ready ? bi_zh+1 : 0;
+    if (drawn && previous_locale!=locale) drawn=0;
+    if (!drawn) {
+        previous_locale=locale;
+        const uint16_t base=RGB565(9,10,11), words=RGB565(246,247,248);
+        const uint16_t ink=RGB565(80,226,191), quiet=RGB565(173,180,187);
+        gfx_fill(base);
+        static const unsigned char bars[]={4,10,17,8,13,6,3};
+        for(int i=0;i<7;++i){
+            int k=bars[i];
+            gfx_rect(221+6*i,44-k,3,2*k,ink);
+        }
+        bi_string(0,480,108,30,words,1,"Open705CN");
+        bi_string(0,480,136,15,ink,1,fwline+sizeof("Open705CN   ")-1);
+        if (ready) {
+            gfx_rect(239,234,1,16,RGB565(73,78,82));
+            bi_string(0,224,248,11,quiet,2,"Powered by SQ6EMM");
+            bi_string(255,225,248,11,quiet,0,bi_zh?"中文优化  BI1BIF":"Chinese UI by BI1BIF");
+        }
+    }
+    const char *status=splash_said;
+    if (!ready && (streq(status,"confirming the start ...") || streq(status,"TF settings") ||
+                   streq(status,"SD card ...") || streq(status,"settings: built-in defaults") ||
+                   streq(status,"No TF card"))) status="...";
+    if (ready && bi_zh) {
+        if (streq(status,"settings: built-in defaults")) status="载入默认设置";
+        else if (streq(status,"TF settings")) status="已载入 TF 卡设置";
+        else if (streq(status,"No TF card")) status="无卡  仅本次有效";
+        else if (streq(status,"receiver starting ...")) status="接收启动中";
+        else if (streq(status,"RX FAILED: sub-CPU")) status="原厂子控未就绪";
+    }
+    gfx_rect(0,160,480,48,RGB565(9,10,11));
+    bi_string(6,468,189,13,RGB565(195,214,231),1,status);
+    if (!drawn) gfx_present(0,0,LCD_W,LCD_H);
+    else gfx_present(0,160,480,48);
+#else
     if (!drawn) splash_draw_region(gfx_fb);
     gfx_rect(0, SPLASH_REGION_H, LCD_W, LCD_H - SPLASH_REGION_H, SPLASH_BG);
     uf_text(F_BIG, (LCD_W - uf_width(F_BIG, fwline)) / 2, SPLASH_STATUS_BASE, SPLASH_TEXT, SPLASH_BG, fwline);
     uf_text(F_LABEL, (LCD_W - uf_width(F_LABEL, splash_said)) / 2, SPLASH_STEP_BASE, SPLASH_ACC, SPLASH_BG, splash_said);
     if (!drawn) gfx_present(0, 0, LCD_W, LCD_H);
     else gfx_present(0, SPLASH_REGION_H, LCD_W, LCD_H - SPLASH_REGION_H);
+#endif
     drawn = 1;
     app_cmd_flush(); gfx_flush();
 }
@@ -158,7 +206,11 @@ static void event(const uint8_t *m, int n)
         if (pn >= (int)sizeof(struct o705_boot)) {
             int was = app_m.have_boot ? app_m.boot.confirm_result : -100;
             app_m.boot = *(const struct o705_boot *)p; app_m.have_boot = 1; app_m.boots++;
-            if (app_m.boots == 1) set_request_all();
+            if (app_m.boots == 1) {
+                char key[O705_SETTING_MAX] = "bilang";
+                app_cmd(O705_MSG_SETTINGS_GET, key, sizeof key, 0);
+                set_request_all();
+            }
             /* PRODUCT_FW_PLAN 4.1 steps 7-8: the RF bring-up starts after confirm(), so a failing RF chain never counts as a failed start */
             if (was == -100 && app_m.boot.confirm_result != -100 && !app_m.charge && !app_m.rx_seq) rx_want = 1;   /* (20261218v25: app_poll starts it once the stored state is in) */
         }
@@ -182,7 +234,19 @@ static void event(const uint8_t *m, int n)
     case O705_EV_FAULT:
         if (pn >= (int)sizeof(struct o705_fault)) {
             app_m.fault = *(const struct o705_fault *)p; app_m.have_fault = 1;
-            if (app_m.fault.code == O705_FAULT_RX_RESTART) { static const char *const w[] = { "", "no scope frame", "IF-DSP reply flood", "scope word refused", "console" }; rad_say("RX restarted (%s)", app_m.fault.addr < 5 ? w[app_m.fault.addr] : "?"); }
+            if (app_m.fault.code == O705_FAULT_RX_RESTART) {
+                static const char *const w[] = { "", "no scope frame", "IF-DSP reply flood",
+                    "scope word refused", "console", "voice link lost" };
+                unsigned why=app_m.fault.addr;
+                const char *reason=why<sizeof w/sizeof w[0]?w[why]:"unknown";
+                /* The restart event carries start()'s return code in pc.
+                   Do not replace a recovered call ID with a five-second toast. */
+                if (app_m.fault.pc!=O705_OK)
+                    rad_say("%s",bi_zh?"接收重启失败":"RX restart failed");
+                else if (why==5)
+                    log_printf("app: RX restarted (%s)",reason);
+                else rad_say("RX restarted (%s)",reason);
+            }
             else rad_say("last start ended in fault %u", app_m.fault.code);
         }
         break;
@@ -193,6 +257,11 @@ static void event(const uint8_t *m, int n)
         if (pn >= (int)sizeof(struct o705_key)) {
             const struct o705_key *k = p;
             app_m.keys++;
+            /* Debounced down edge only. No PTT, SEND, power, rotary or hold repeat. */
+            if (app_home_shown && !app_m.charge && k->action==O705_KEY_PRESS &&
+                ((unsigned)(k->code-O705_KEY_PANEL)<16u ||
+                 (k->code>=O705_KEY_MICUP && k->code<=O705_KEY_MICB)))
+                touch_beep47();
             if (app_home_shown || k->code == O705_KEY_POWER) { if (!app_home_shown || !idle_key(k)) ui_key_event(k); }   /* (the splash: POWER only; 20261222v94: idle.c - the key that woke a dimmed screen only wakes it) */
         }
         break;
@@ -220,10 +289,12 @@ static void events(void)
 }
 void app_poll(void)
 {
+    api_iq_flush();
     events();
     if (!rad_state_wait() && rx_want) { rx_want = 0; if (!app_m.rx_seq) start_rx(); }   /* 20261218v25: on the restored state (radio.c) */
     if (!app_home_shown) splash_poll();
-    if (app_home_shown) { idle_poll(ms_now()); rad_ui_poll(ms_now()); set_poll(ms_now()); fdvw_poll(); pmr_poll(ms_now()); fmr_poll(ms_now()); motion_poll(ms_now()); gnssv_poll(ms_now()); }   /* (20261220: the MOTION / GPS screens) */   /* (20261218: + the PMR scan)   /* (20261218: fdvw_poll - FreeDV's TX state, fdview.c) */
+    if (app_home_shown) { idle_poll(ms_now()); rad_ui_poll(ms_now()); set_poll(ms_now()); fdvw_poll(); pmr_poll(ms_now()); fmr_poll(ms_now()); motion_poll(ms_now()); gnssv_poll(ms_now()); }   /* (20261220: the MOTION / GPS screens) */   /* (20261218: + the PMR scan) */   /* (20261218: fdvw_poll - FreeDV's TX state, fdview.c) */
+    if(app_home_shown && !app_m.charge) wall_poll(ms_now());
     aprs_poll(ms_now());                                            /* 20261218: APRS / D-PRS (aprs.c) */
     app_cmd_flush();
     gfx_flush();

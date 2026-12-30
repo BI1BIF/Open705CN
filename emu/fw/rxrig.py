@@ -25,13 +25,44 @@ OWN18 = open(os.path.join(ROOT, "main", "firmware", "images", "OWN22AT.RBF" if T
 LDR24B = open(os.path.join(ROOT, "main", "firmware", "images", "O705RX27E.LDR" if TXB else "O705RX24D.LDR"), "rb").read()
 
 
+def receiver_loader():
+    """Old owner handoffs still use 24D. Match the actual resident image,
+    not a version string or the length of a different DSP variant."""
+    binary = os.path.join(tb.rig.BUILD, "fw.bin")
+    if TXB:
+        # Owner 27 stores BI27DV in independent DEFLATE chunks. Prove the
+        # loader bytes are resident before setting the HSK1 completion point.
+        packed = os.path.join(tb.rig.BUILD, "tx.ldr.z")
+        if os.path.isfile(binary) and os.path.isfile(packed):
+            import zlib
+            with open(packed, "rb") as f: data = f.read()
+            with open(binary, "rb") as f: present = data and data in f.read()
+            if present:
+                pos, blocks = 0, []
+                while pos < len(data):
+                    n = int.from_bytes(data[pos:pos+2], "little"); pos += 2
+                    if not 0 < n <= 8256: raise ValueError("loader record")
+                    blocks.append(zlib.decompress(data[pos:pos+n], -15)); pos += n
+                with open(os.path.join(ROOT, "main", "firmware", "images", "BI27DV.LDR"), "rb") as f:
+                    owner = f.read()
+                if pos != len(data) or b"".join(blocks) != owner: raise ValueError("loader contents")
+                return owner
+        return LDR24B
+    path = os.path.join(ROOT, "main", "firmware", "images", "BI27RX.LDR")
+    if os.path.isfile(binary) and os.path.isfile(path):
+        with open(path, "rb") as f: owner = f.read()
+        with open(binary, "rb") as f:
+            if owner and owner in f.read(): return owner
+    return LDR24B
+
+
 def setup_rx(stations=((7075000, -73.0),), sub="open2", after=None):
     inner = dsprig.make_setup(qemu=False)
     def setup(s):
         inner(s)
         b = s.board; fb = b.dspfpga
         fb.fpga.streams = {"icom": OWN18.lstrip(b"\xff")}           # our design, with the stock link functions
-        sh = ti.MSharc(fb, fb.image, len(LDR24B))
+        sh = ti.MSharc(fb, fb.image, len(receiver_loader()))
         fb.sharc = b.sharc = sh
         fb.rspi3.dev = dsprig.QFpgaCmd(fb)
         fb.rxm = b.rxm = ti.RxModel(s); b.rxm.stations = list(stations)

@@ -24,8 +24,12 @@
  * console `rx eq L M H|on|off`; sent at every receiver start when on, and at once on a change (after the transmitter gives the IF-DSP
  * back if it holds it). */
 #include "rt.h"
+#include "bi_health.h"
 #include "mstamp.h"                     /* 20261225: ms_stamp_of (no timestamp in the future) */
 #include "tx.h"
+#if BI_OWNER_BENCH
+#include "owner_voice.h"
+#endif
 #include "rails.h"
 #include "subcpu.h"
 #include "sub_diag.h"
@@ -34,6 +38,9 @@
 #include "ifdsp.h"
 #include "drvenv/diag.h"
 #include "rfpath.h"
+#if O705_RX_BENCH
+extern int rfp_uhf_poll(int);
+#endif
 #include "images.h"
 #include "api.h"                            /* (M1.5: the scope stream ring) */
 #include "../../../sub/subfw/ifplan.h"      /* 20261219v13: the sub-CPU's first-LO plans (shared with the sub firmware) */
@@ -131,6 +138,7 @@ static int dsp_touched;                     /* the FPGA / DSP side was set up in
 static struct { int on; uint8_t rate, span, avg; uint32_t seq, sent, xrun, t_chk, seen, t_xrun; uint8_t tx; } SC = { 0, 2, 0, 1, 0, 0, 0, 0, 0, 0, 0 };   /* (v22: tx = the transmit monitor, rx_scope_tx) */
 static uint8_t cw_lvl = 100;
 static void scope_poll(uint32_t t);
+static uint32_t health_t, health_replies;
 static void health(uint32_t t);
 extern int rx_wide_ok;
 
@@ -240,6 +248,16 @@ int rx_allowed(uint32_t w)
                                   0xAD, 0xAE };     /* 20261219v06: the FPGA's DV boot buffer (fpga/rtl/dvboot.v; dvdsp.c) - AD / AE since OWN22A (AB / AC in OWN21D / OWN21E clashed with the wide IQ words) */
     static const uint8_t modes[] = { 0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x0A, 0x0B, 0x0C, 0x0F, 0x10 };
     uint32_t op = w >> 24, i;
+#if BI_OWNER_BENCH
+    if(op==0x4eu){
+        /* Only the four key tones and the finite receive cue, and only on the matched RX DSP.
+           The ATV overlay and stock DSP have no such command. */
+        unsigned k=w&0xff00ffu,vol=(w>>8)&255;
+        return img_dsp_crc_seen==0x35F9DA90u && vol && vol<=100 &&
+            (k==0x020068u || k==0x030068u || k==0x780020u ||
+             k==0x960024u || k==0x64002au);
+    }
+#endif
     for (i = 0; i < sizeof ok && ok[i] != op; i++) { }
     if (i == sizeof ok) return 0;
     /* transmit, keyer, TX tone, CW / FSK key, TX modulation; M1.5: bit 21 ALONE (the side tone in receive) only while CW practice
@@ -266,6 +284,9 @@ int rx_allowed(uint32_t w)
         if (sub == 0x0Au) return mm == 0u && (w & 0xFFu) <= 30u;      /* 20261216v07: 7E 0A 00 gg, the BT MOD (headset mic) gain 0..30 dB (25Q) */
         if (sub == 0x0Bu) return (w & 0x0E00u) == 0u && ((w >> 12) & 0xFu) <= 3u;   /* 20261218: 7E 0B the receive tone squelch (kind 0..3, bits 8..0) */
         if (sub == 0x0Cu) return mm == 0u && (w & 0xFFu) <= 3u;       /* 20261219v12: 7E 0C 00 0m, the microphone to DCX_REC (IF-DSP 27A; rtcore/apath.c); 20261225 bit 1 the recorder (27C, rec.c) */
+#if BI_OWNER_BENCH
+        if (w == 0x7E0D0007u) return 1; /* receive voice playback with muted demod */
+#endif
         if (sub == 0x0Du) return mm == 0u && (w & 0xFFu) <= 3u;       /* 20261219v12: 7E 0D 00 vv, DCR_PLAY to the speaker / the demodulator muted (27A; apath.c) */
         return sub == 0x00u || sub == 0x03u || sub == 0x09u;
     }
@@ -285,8 +306,37 @@ static void refused_say(uint32_t w) { rx_refused_n++; log_printf("rx: word %08x 
 static int put(uint32_t w) { return ifd_put(w); }
 static int diff(void) { uint32_t t[NWORDS]; int n = 0; build(&S, t, ifd.w); for (int i = 0; i < NWORDS; i++) if (i != 1 && t[i] != ifd.w[i]) n++; return n; }
 static int sync(void) { uint32_t t[NWORDS]; build(&S, t, ifd.w); return ifd_sync(t); }
+#if BI_OWNER && (!TX_BUILD || BI_OWNER_BENCH) && !BI_FLOW_LAB
+#define STOCK_AUDIO 1
+/* Owner image, Icom controller. Its FC 02 command has no tuning
+ * readback. Prove a live receive path for listening only. Never assert
+ * R.tune_ok / O705_ST_TUNED or supply an OTA health sample here. */
+enum { SA_OFF, SA_WAIT, SA_PROBE, SA_LIVE };
+static struct {
+    uint32_t since, keys, meter;
+    uint8_t phase, good, moved, crossing;
+    uint32_t crossing_at;
+} listen;
+extern uint32_t stock_key_frames, stock_key_ms;
+#define SA_FRESH_MS 500u          /* keys every ~100 ms, S-meter polls at 125 ms */
+static void listen_reset(int phase);
+static int listen_watch(uint32_t t);
+#else
+#define STOCK_AUDIO 0
+#endif
+
 static int gate(uint32_t w)
 {
+    if (boot_path == BOOT_DUAL && !R.tune_ok) {
+#if STOCK_AUDIO
+        /* No side door through USB, BT, mute, or SQL changes while probing.
+         * Explicit holds (mode changes, stop) invalidate the probe first. */
+        if (listen.phase == SA_PROBE || listen.crossing==2) return ifd_word01(G_BASE);
+        if (listen.phase != SA_LIVE || R.held) return ifd_word01(G_HOLD);
+#else
+        return ifd_word01(G_HOLD);
+#endif
+    }
     w = (w & ~(G_USB | G_BTAF | G_BTTONE)) | (R.usb_af ? G_USB : 0);
     if (BTR.route) {                                                    /* 20261216v05: the headset */
         w |= G_BTTONE | ((w & G_OPEN) ? G_BTAF : 0);
@@ -332,6 +382,7 @@ static void lock_begin(uint32_t hz)
 {
     ifd_lock_reset();
     R.lock_pend = 0;
+    if (boot_path == BOOT_DUAL && !R.tune_ok) { R.held = 1; return; }
     if (hz < IFD_F_LOCK) { R.held = 0; return; }
     if (ifd_pll_locked()) { R.relock = 0; lock_say(hz, 0); R.held = 0; return; }
     R.relock = 0;
@@ -346,6 +397,7 @@ static int release(void)
 }
 static void lock_watch(void)
 {
+    if (boot_path == BOOT_DUAL && !R.tune_ok) return;
     if (R.lock_pend) {                                                  /* 20261219: the lock wait of the last tune */
         if (ifd_pll_locked()) { lock_say(S.hz, ms_now() - R.lock_t0); R.lock_pend = 0; R.held = 0; if (gate(G_BASE) == IFD_OK) (void)gate(gate_word()); set_rx(O705_RX_RUNNING); return; }
         if (ms_now() - R.lock_t0 < RX_LOCK_MS) return;
@@ -421,12 +473,121 @@ int rx_if_describe(char *o, int cap)        /* 20261220 (console `status` "if:")
                      v >> 8, v & 0xFF, if_lo_seen, R.tune_word, if_lo_seen - if_hz_seen,
                      if_lo_seen != ifp_lo(if_hz_seen, if_plan) || R.tune_word != ifp_word(if_hz_seen, if_plan) ? " - NOT the plan's" : "");
 }
+
+/* Stock controller. Listening and verified tuning are separate states. */
+static int stock_in_operate, stock_uncertain;
+static uint32_t stock_sample;
+/* A sent stock frame is not proof of FPGA tuning. The stock adapter does
+ * not set R.tune_ok until a verified fresh FPGA/LO observation is available.
+ * This intentionally keeps even a healthy-looking status stream unconfirmed. */
+int rx_stock_ready(void)
+{
+    return stock_in_operate && !stock_uncertain && hmi_sub_ok && !sub_link_dead() &&
+           sub_fw_open == 0 && R.on && !R.held && R.tune_ok && R.rx == O705_RX_RUNNING &&
+           stock_sample && ms_now() - stock_sample < 500u;
+}
+static int stock_panel(void)
+{
+    return sub_backlight(tx_bl_level) == SUB_OK
+        && sub_key_thresholds() == SUB_OK && !hmi_restore_b02();
+}
+static int stock_exit(void)
+{
+    if (boot_path != BOOT_DUAL) return 1;
+#if STOCK_AUDIO
+    listen_reset(SA_OFF);
+    if (R.on && ifd_alive()) (void)ifd_word01(G_HOLD);
+#endif
+    static const uint8_t safe[13]={0xfc,2,0,0,0,0,0,0,0,0,0,0,0xfe};
+    static const uint8_t pll[4]={0xfc,0xd,0,0xfe};
+    if (stock_in_operate) {
+        int a=sub_tx(safe,13), b=sub_tx(pll,4), c=sub_wake();
+        int ok=c==SUB_OK && stock_panel();
+        if (!ok || a!=SUB_OK || b!=SUB_OK) stock_uncertain=1;
+        stock_in_operate=0;
+        log_printf("stock: exit clear=%d pll=%d wake=%d uncertain=%d",a,b,c,stock_uncertain);
+    }
+    sub_fw_open=-1;
+    return !stock_uncertain;
+}
+static int stock_ident(void)
+{
+    static uint8_t reply[SUB_REPLY];
+    char id[13]={0};
+    if (stock_uncertain || stock_in_operate || !hmi_sub_ok || sub_link_dead()) return 0;
+    sub_fw_open=-1;
+    int n=sub_read_ident(reply,id,300);
+    int ok=n==1 && sub_fw_open==0 &&
+        ((bl_family == 'J' && !strncmp(id,"120J00101J00",12)) ||
+         (bl_family == 'E' && !strncmp(id,"120E00101E00",12)));
+    log_printf("stock: identity '%s' reply=%d accept=%d",id,n,ok);
+    if (!ok) sub_fw_open=-1;
+    return ok;
+}
+static int stock_tune(uint32_t hz, int start_pll)
+{
+    static const uint8_t a1[4]={0xfb,0xa1,0xa1,0xfe};
+    uint8_t pll[4]={0xfc,0xd,hz<IFP_F_DIRECT?7:3,0xfe};
+    uint8_t freq[13]={0xfc,2,4,0,0,0,0,0,0,0,0,0,0xfe};
+    uint32_t v=hz;
+    if (stock_uncertain || !hmi_sub_ok || sub_link_dead() || sub_fw_open!=0 ||
+        !rails_pwrs_is_on()) return 0;
+#if O705_RX_BENCH
+    if (!o705_sub_plan(hz)) return 0;
+#else
+    if (hz<30000 || hz>470000000) return 0;
+#endif
+    if (!stock_in_operate) {
+        if (!start_pll) return 0;
+        if (sub_tx(a1,4)!=SUB_OK) { stock_uncertain=1; return 0; }
+        stock_in_operate=1;
+        delay_ms(10);
+        if (!stock_panel()) return 0;
+    }
+    for (int i=10;i>=6;--i) { freq[i]=(v%10u) | ((v/10u)%10u)<<4; v/=100u; }
+    /* FC 0D bit 0 restarts the synthesizer. An already running stock
+     * controller consumes changed BCD digits without another start. */
+    if ((start_pll && sub_tx(pll,4)!=SUB_OK) || sub_tx(freq,13)!=SUB_OK || hmi_restore_b02()) return 0;
+    if (!start_pll) return 1;
+    log_printf("stock: wire complete %u Hz; expected FP %u LO %u; physical unverified",
+               hz,ifp_word(hz,IFP_STOCK),ifp_lo(hz,IFP_STOCK));
+    return 1;
+}
+
 static int tune(uint32_t hz)
 {
     static uint8_t rep[SUB_REPLY];
     char id[13]; uint8_t a[5], d[12], st = 0xFF, c; int k, v, na; unsigned plan0 = if_plan;
-    R.tune_ok = 0; R.tune_word = 0;
+    R.tune_ok = 0; R.tune_word = 0; stock_sample = 0;
     if (!hmi_sub_ok) { sub_ver_cache = -1; pll_fresh = 0; snprintf_(R.tune_why, sizeof R.tune_why, "the sub-CPU link is not up"); return 0; }
+    if (boot_path == BOOT_DUAL) {
+        if_plan = IFP_STOCK;
+#if BI_FLOW_LAB
+        bi_health_begin_tune();
+#endif
+#if O705_RX_BENCH
+        if (!o705_sub_plan(hz)) {
+            listen_reset(SA_OFF);
+            snprintf_(R.tune_why,sizeof R.tune_why,"HELD: no stock LO plan");
+            return 1;  /* startup in hold, no FC02 and no confirmation */
+        }
+#endif
+        int ok = stock_tune(hz,1);
+#if STOCK_AUDIO
+        listen_reset(ok ? SA_WAIT : SA_OFF);
+#endif
+#if BI_FLOW_LAB
+        if (ok && bi_health_feedback(hz, ifp_word(hz, IFP_STOCK), ifp_lo(hz, IFP_STOCK))) {
+            R.tune_word = ifp_word(hz, IFP_STOCK);
+            if_lo_seen = ifp_lo(hz, IFP_STOCK);
+            if_hz_seen = hz;
+            R.tune_ok = 1;
+            return 1;
+        }
+#endif
+        snprintf_(R.tune_why, sizeof R.tune_why, ok ? "control only, awaiting FPGA evidence" : "stock control failed");
+        return ok;
+    }
     if (sub_fw_open != 1) {
         id[0] = 0;
         if (sub_fw_open < 0) sub_read_ident(rep, id, 300);
@@ -463,6 +624,7 @@ static int tune(uint32_t hz)
 }
 static void tune_say(void)
 {
+    if (stock_in_operate) { log_printf("stock: HELD, %s", R.tune_why); return; }
     if (R.tune_ok) log_printf("rx: FPGA tuning word %08x given to the FPGA by the sub-CPU", R.tune_word);
     else log_printf("rx: NOT tuned - FPGA tuning word not sent: %s", R.tune_why);
 }
@@ -477,7 +639,11 @@ static int pre_cut(uint32_t dial)                  /* 20261220: the P.AMP lockou
 }
 static int rf_follow(uint32_t hz)                  /* the rfp_tune() result (v10: RFP_T_ROW = the RF row changed) */
 {
+#if O705_RX_BENCH
+    int r = rfp_tune(o705_filter_hz(hz)); /* endpoint DAC only; do not extrapolate */
+#else
     int r = rfp_tune(hz);
+#endif
     if (r == RFP_T_ROW) {                               /* a row change: pre-amplifier / attenuator off (as `band`), then what was asked */
         if (W.pre && rfp_set_preamp(W.pre)) log_printf("rx: PRE not set: %s", rfp_error());
         if (W.att && hz < 74800000u && rfp_set_att(1)) log_printf("rx: ATT not set: %s", rfp_error());
@@ -561,7 +727,11 @@ static const struct { uint32_t hi; int16_t off, pre, pre2, att; uint8_t src; } s
 #define SM_ROWS  (int)(sizeof smcal / sizeof smcal[0])
 #define SM_ROWS_MAX 64                      /* (the PAVG offsets; app/menu.c MENU_CAL_ROWS the MENU rows) - 20261220: 61 rows with the 30-300 kHz sweep */
 _Static_assert(SM_ROWS <= SM_ROWS_MAX, "smcal: more rows than SM_ROWS_MAX");
-static int sm_row(uint32_t hz) { int r = 0; while (hz >= smcal[r].hi && r < SM_ROWS - 1) r++; return r; }
+static int sm_row(uint32_t hz) {
+#if O705_RX_BENCH
+    hz=o705_filter_hz(hz);  /* keep the endpoint row, not UHF calibration at 200 MHz */
+#endif
+    int r = 0; while (hz >= smcal[r].hi && r < SM_ROWS - 1) r++; return r; }
 int rx_smeter_dbm10(uint32_t hz, unsigned raw, int pre, int att)        /* tenths of a dBm; raw below O705_SM_FLOOR_RAW = the floor */
 {
     int r = sm_row(hz), fl = raw < O705_SM_FLOOR_RAW, d;
@@ -663,7 +833,7 @@ static int s_scale(uint32_t hz, int dbm10)                /* 0..255: S0 .. S9 = 
 
 /* 20261218 (split / RIT / XFC, rtcore/vfo.c): the receiver tunes at dial + vfo_rx_offset(dial); W.hz and EV_STATE.hz stay the dial */
 static uint32_t s_dial;                     /* the dial S.hz was tuned for */
-static uint32_t tuned(uint32_t dial) { return o705_rx_clamp((int64_t)dial + vfo_rx_offset(dial)); }   /* (20261219: never into the gap) */
+static uint32_t tuned(uint32_t dial) { return o705_listen_clamp((int64_t)dial + vfo_rx_offset(dial)); }
 static int rx_tsql(void), rx_tone_ok(void);             /* 20261218: the receive tone squelch (below, rx_tone_*) */
 static void rx_tone_start(void), rx_tone_poll(void), rx_tone_heard(void);
 /* ------------------------------------------------------------------ state event */
@@ -683,9 +853,30 @@ static void state_send(void)
 static void set_rx(int rx) { if (R.rx != rx) { R.rx = (uint8_t)rx; } R.state_dirty = 1; }
 
 /* ------------------------------------------------------------------ session */
+#if BI_OWNER_BENCH
+static struct { uint32_t due, hz; int mode; } recovery;
+static void recover_voice(uint32_t t);
+static int voice_idle(void) {
+    return !tx_rx_busy() && !tx_sub_txbit() && !ov_claim && !stock_uncertain &&
+        hmi_sub_ok && !sub_link_dead() && boot_path==BOOT_DUAL;
+}
+#endif
 static void lost(const char *why)
 {
     log_printf("rx: receiver lost (%s): off", why);
+#if BI_OWNER_BENCH
+    recovery.due=0;
+    if (R.on && ov_status.mode && voice_idle() && stock_in_operate && sub_fw_open==0) {
+        recovery.hz=W.hz; recovery.mode=W.mode;
+        recovery.due=(ms_now()+850u)|1u;
+    }
+    if (!tx_rx_busy() && !ov_claim) {
+        if(txa_play_running()) txa_play_stop();
+        ov_rx_lost();
+        iqw_rx_stopped(); iq_rx_stopped();
+    }
+#endif
+    stock_exit();
     R.on = 0; R.why = O705_RXW_LINK; set_rx(O705_RX_FAILED);
     if (rails_pwrs_is_on()) mif_teardown();
     rails_put();
@@ -713,14 +904,23 @@ int rx_codec_board(void)
     return (int)(v & 3u);
 }
 
+static int tv_swapping;
 static int start(void)
 {
+#if BI_OWNER_BENCH
+    recovery.due=0;
+#endif
     static const uint8_t idq[6] = { 2, 3, 0, 1, 4, 5 };
     struct tctx c; uint32_t t[NWORDS]; int st = T_FAIL, r = IFD_OK, i;
     char why[96];
     if (R.on) return O705_OK;
+    if (boot_path == BOOT_UNKNOWN || (boot_path == BOOT_DUAL && !boot_cache))
+        return fail_start(O705_RXW_IMAGE, "%s", "unconfirmed boot or module set");
+    if (boot_path == BOOT_DUAL && !stock_ident())
+        return fail_start(O705_RXW_SUBCPU, "%s", "unconfirmed stock identity");
+    unsigned start_ms=ms_now();
     R.starts++; R.err[0] = 0; c.msg[0] = 0;
-    set_rx(O705_RX_STARTING); state_send();
+    set_rx(O705_RX_STARTING); if(!tv_swapping)state_send();
     /* 1: the images built into this firmware: CRC-checked, not ICOM's, into the drivers' RAM stores */
     if (!images_load(why, sizeof why)) return fail_start(O705_RXW_IMAGE, "%s", why);
     /* 2: PWRS (held while the receiver runs: the ADC keeps the set-up our FPGA writes at configuration) */
@@ -730,10 +930,12 @@ static int start(void)
     pre_cut(W.hz);
     rf_follow(S.hz);
     if (!rfp_active()) { rails_put(); return fail_start(O705_RXW_RFPATH, "RF front end: %s", rfp_error()); }
+    unsigned rf_ms=ms_now();
     /* 4: FPGA (passive serial from RAM) + SHARC boot from RAM */
     dsp_touched = 1;
     if (!mif_bringup(&c, &st, &R.boot_bytes)) { rfp_off(); rails_put(); return fail_start(st == T_SKIP ? O705_RXW_IMAGE : (c.msg[0] == 'F' ? O705_RXW_FPGA : O705_RXW_DSP), "%s", c.msg); }
     dl_init();
+    unsigned dsp_ms=ms_now();
     /* 5: the settings -> the stock start-up block, identity, operate block (main/diag/m_ifdsp.c mif_start_with) */
     memset(&S, 0, sizeof S);
     S.hz = tuned(W.hz); S.mode = W.mode; S.fil = W.fil; S.af = W.muted ? 0 : W.af; S.rf = W.rf; S.agc = W.agc;
@@ -741,6 +943,7 @@ static int start(void)
     SC.on = 0;
     S.preamp = rfp_preamp() != 0;
     ifd_open(rx_allowed, refused_say);
+    health_t=health_replies=0;
     R.held = 0; R.lock_pend = 0; R.caps = -1; R.sq_open = 1; R.muted = W.muted; R.sql = W.sql;
     R.on = 1;
     for (i = 0; i < NWORDS && r == IFD_OK; i++) { r = put(DEFAULTS[i]); ifd.w[i] = DEFAULTS[i]; }
@@ -755,7 +958,8 @@ static int start(void)
     ifd.w[2] = 0x020001A0u;
     if ((r = put(0x01000201u)) != IFD_OK || (r = put(0x01001201u)) != IFD_OK) goto badw;
     ifd.w[1] = 0x01001201u;
-    tune(S.hz);
+    if (!tune(S.hz) && boot_path == BOOT_DUAL) { snprintf_(why,sizeof why,"stock control failed"); goto bad; }
+    log_printf("rx: start %u ms, images+RF %u, FPGA+DSP %u, init+tune %u ms",start_ms,rf_ms-start_ms,dsp_ms-rf_ms,ms_now()-dsp_ms);
     build(&S, t, ifd.w);
     t[0] |= 0x200u;
     for (i = 0; i < NWORDS; i++) {
@@ -797,6 +1001,7 @@ static int start(void)
 badw:
     snprintf_(why, sizeof why, "IF-DSP answered its identity, but a word of the operate block was not taken (%u sent)", ifd.sent);
 bad:
+    stock_exit();
     dl_off(); mif_teardown();
     R.on = 0;
     rfp_off(); rails_put();
@@ -804,7 +1009,11 @@ bad:
 }
 static int stop(void)
 {
-    if (!R.on) { if (R.rx != O705_RX_NOT_STARTED) set_rx(O705_RX_NOT_STARTED); return O705_OK; }
+#if BI_OWNER_BENCH
+    recovery.due=0;
+#endif
+    int clean=stock_exit();
+    if (!R.on) { if (R.rx != O705_RX_NOT_STARTED) set_rx(O705_RX_NOT_STARTED); return clean ? O705_OK : O705_EIO; }
     iqw_rx_stopped(); iq_rx_stopped();                                    /* M3: the SSIF5 DMA off before the DSP goes into reset */
     if (ifd_alive()) { if (SC.on) put(0x6C000000u); gate(G_HOLD); dl_off(); mif_teardown(); }
     SC.on = 0;
@@ -814,10 +1023,58 @@ static int stop(void)
     rails_put();
     set_rx(O705_RX_NOT_STARTED);
     log_printf("rx: off - DSP + FPGA in reset, RF path idle, rails given back");
-    return O705_OK;
+    return clean ? O705_OK : O705_EIO;
+}
+/* Single cooperative control loop. Hold the inhibit across both hardware
+ * resets. Only a clean daily bring-up may release the inhibit. */
+#include "atv.h"
+#include "mod.h"
+extern int images_tv(int),tx_enabled(void);
+static int tv_live,tv_hold;
+int atv_inhibit(void){return tv_hold;}
+int atv_profile(int enter)
+{
+    int failure=AV_STOP;
+    if(enter){
+        if(tv_hold==2)return AV_RESTORE;
+        if(tv_live)return 1;
+        if(boot_path!=BOOT_DUAL || !R.on || tx_enabled() || tx_rx_busy() ||
+           tx_sub_txbit() || ov_claim || SC.tx)return -1;
+        if(iqw_is_open() || iq_is_open())return AV_IQ;
+        tv_hold=1;
+        int s=images_tv(1);
+        if(s<0){int err=mod_state("ATVRX");return err==MOD_ENOMEM?AV_RAM:AV_LOAD+err;}
+        if(!s)return 0;
+        tv_live=1;
+        R.state_dirty=1;
+        tv_swapping=1;
+        if(stop()==O705_OK){
+            if(start()==O705_OK){input_atv_rebase();tv_swapping=0;return 1;}
+            failure=AV_START-R.why;
+        }
+    }
+    if(!tv_live){
+        if(tv_hold==2)return AV_RESTORE;
+        images_tv(0);
+        tv_hold=0;return 1;
+    }
+    tv_swapping=1;
+    int stopped=stop();
+    images_tv(0);
+    tv_live=0;
+    R.state_dirty=1;
+    int restored=start()==O705_OK && stopped==O705_OK;
+    tv_swapping=0;
+    if(restored)input_atv_rebase();
+    tv_hold=restored?0:2;
+    return !restored?AV_RESTORE:enter?failure:1;
 }
 void rx_safe(void)                          /* the fault path: pins only, FPGA / DSPs in reset (safe_state drops the rails) */
 {
+    if (stock_in_operate) stock_uncertain=1; /* No serial I/O in a CPU fault. */
+#if BI_OWNER_BENCH
+    recovery.due=0;
+#endif
     R.on = 0; rfp_fault_reset();
     if (dsp_touched) maud_quiet();
 }
@@ -827,12 +1084,29 @@ static int apply(int hold)
 {
     int r;
     if (!diff()) return O705_OK;
+#if STOCK_AUDIO
+#if O705_RX_BENCH
+    /* Stage mode/filter changes during a no-LO hold, including a VFO
+     * exchange. set_freq will sync the entire block on re-entry. */
+    if (boot_path==BOOT_DUAL && R.held && listen.phase==SA_OFF && !o705_sub_plan(S.hz))
+        return O705_OK;
+#endif
+    if (hold && boot_path == BOOT_DUAL) {
+        /* A mode change can repeat a working control transaction's probe,
+         * but cannot authorize a retune which failed before FC 02. */
+        if (listen.phase == SA_OFF || !stock_in_operate) return O705_EIO;
+        listen_reset(SA_OFF);
+        if (gate(G_HOLD) != IFD_OK || sync() != IFD_OK) { lost("stock mode change"); return O705_EIO; }
+        listen_reset(SA_WAIT);
+        return O705_OK;
+    }
+#endif
     if (hold && gate(G_HOLD) != IFD_OK) return O705_EIO;
     if ((r = sync()) != IFD_OK) return O705_EIO;
     if (hold && release() != IFD_OK) return O705_EIO;
     return O705_OK;
 }
-/* v10 (owner: audio jumps while the dial turns): a retune is classified.
+/* Open sub-CPU path (v10): a retune is classified.
  *  (a) NCO only: the same RF row, the same first LO (below 25 MHz: direct sampling, no LO; from 25 MHz up: the same LO of the IF plan - ICOM's 1 MHz
  *      step or, 20261219v13, the centred plan's 100 kHz step, sub/subfw/ifplan.h) and no IF-DSP word but word 13 (dial / 100 Hz) differs from what the DSP has: word 13
  *      alone and the FPGA tuning word through the sub-CPU - NO word-01 hold, no block resend, no lock wait, so no mute, no AGC or
@@ -840,21 +1114,119 @@ static int apply(int hold)
  *  (b) anything else (band / RF row, LO step from 25 MHz up, a word of the block that follows the frequency: 02 range bit, 27 gain):
  *      the stock retune with the hold (word 01 bit 0, the words, tuning, PLL lock wait, gate word). */
 uint32_t rx_tune_nco, rx_tune_full;
-static int diff_but13(void) { uint32_t t[NWORDS]; int n = 0; build(&S, t, ifd.w); for (int i = 0; i < NWORDS; i++) if (i != 1 && i != 4 && t[i] != ifd.w[i]) n++; return n; }
+static int diff_but13(const struct rxset *candidate) { uint32_t t[NWORDS]; int n = 0; build(candidate, t, ifd.w); for (int i = 0; i < NWORDS; i++) if (i != 1 && i != 4 && t[i] != ifd.w[i]) n++; return n; }
+#if STOCK_AUDIO
+/* Stock path. A changed frequency field is enough even across a MHz:
+ * the stock controller updates the synthesizer itself. Do not restart it.
+ * Classify before touching a relay. Check the actual frequency including
+ * RIT/XFC, not the displayed dial. Never grant AF or tune confirmation here. */
+uint32_t rx_stock_lo_steps;
+static int stock_can_follow(uint32_t hz, uint32_t dial)
+{
+    if (listen.phase == SA_OFF || R.tune_ok || R.lock_pend ||
+        !stock_in_operate || stock_uncertain || !hmi_sub_ok || sub_link_dead() ||
+        sub_fw_open != 0 || !rails_pwrs_is_on() || !rfp_active() ||
+#if O705_RX_BENCH
+        rfp_row_of(o705_filter_hz(hz)) != rfp_row() ||
+#else
+        rfp_row_of(hz) != rfp_row() ||
+#endif
+        (rfp_preamp() && (!W.pre || dial < O705_PRE_MIN_HZ)) ||
+        (hz < IFD_F_LOCK) != (S.hz < IFD_F_LOCK) ||
+        (hz >= IFD_F_LOCK && !ifd_pll_locked() &&
+         !(listen.phase==SA_LIVE && listen.crossing==2 &&
+           ms_now()-listen.crossing_at<45u))) return 0;
+    uint32_t now = ms_now();
+    if (now - stock_key_ms >= SA_FRESH_MS) return 0;
+    if (listen.phase == SA_LIVE) {
+        if (R.rx != O705_RX_RUNNING || R.held || (ifd.w[1] & 1u) ||
+            now - listen.meter >= SA_FRESH_MS) return 0;
+    } else {
+        /* During a band change or relock, leave the full zero-level probe
+         * and its deadlines in charge while the knob continues moving.
+         * A retry at the same frequency must still perform a full tune. */
+        if (hz == S.hz || R.rx != O705_RX_HELD || !R.held ||
+            (ifd.w[1] & (G_OPEN|G_USB|G_BTAF|G_BTTONE)) ||
+            now - listen.since >= SA_FRESH_MS) return 0;
+    }
+    struct rxset next = S;
+    next.hz = hz;
+    return !diff_but13(&next);
+}
+static int stock_follow(uint32_t hz, uint32_t dial)
+{
+    s_dial = dial;
+    if (S.hz == hz) return O705_OK;
+    int lo_change = ifp_lo(S.hz, IFP_STOCK) != ifp_lo(hz, IFP_STOCK);
+    S.hz = hz;
+    /* word 13 may not change below 100 Hz. Always send the exact Hz.
+     * Preserve gain, AGC, filters, SQL, mute and the DSP AF routing. */
+    if (rf_follow(hz) != RFP_T_SAME || sync() != IFD_OK || !stock_tune(hz,0)) {
+        lost("stock fine tune failed");
+        return O705_EIO;
+    }
+    if (lo_change && listen.phase==SA_LIVE && !listen.crossing) {
+        listen.crossing=1;
+        listen.crossing_at=ms_now();
+    }
+    if (lo_change) rx_stock_lo_steps++;
+    else rx_tune_nco++;
+    stock_sample = 0;
+    PV.ok = 0;
+    ifd.m.noise_valid = 0;
+    listen.moved = listen.phase == SA_LIVE;
+    /* A frequency write is NOT a status report or a tuning readback.
+     * Never renew a freshness timer here, even during continuous tuning. */
+    return listen_watch(ms_now()) ? O705_OK : O705_EIO;
+}
+#endif
 static int set_freq(uint32_t dial)
 {
+#if O705_RX_BENCH
+    if (!rfp_uhf_poll(1)) return O705_EIO;
+#endif
     int r = chk(), row;
     uint32_t old = S.hz, hz = tuned(dial);                              /* (20261218: + RIT / XFC) */
     if (r != O705_OK) return r;
+#if STOCK_AUDIO
+    if (boot_path == BOOT_DUAL) {
+#if O705_RX_BENCH
+        if (!o705_sub_plan(hz)) {
+            /* Do not drive an invalid LO or leave the last signal audible.
+             * The next feasible tune uses the full silent restart. */
+            listen_reset(SA_OFF);
+            if (gate(G_HOLD)!=IFD_OK) { lost("owner RX hold"); return O705_EIO; }
+            S.hz=hz; s_dial=dial; R.tune_ok=R.lock_pend=0; R.tune_word=0;
+            stock_sample=0; ifd_scope_unfresh();
+            snprintf_(R.tune_why,sizeof R.tune_why,"HELD: no stock LO plan");
+            return O705_OK;
+        }
+        /* A second dial event can beat the PLL monitor. Service a pending
+         * LO edge first so a real unlock closes AF before another FC02.
+         * Keep the original deadline and fresh-report requirements. */
+        if (listen.crossing==1 && !listen_watch(ms_now())) return O705_EIO;
+        /* Adjacent wide RX requests used to restart the entire PLL at
+         * EVERY detent. Never follow out of an unplanned hold, a diagnostic
+         * session, or across a hardware-path change. Keep all fresh gates. */
+        extern int atvif_claimed(void);
+        if (o705_sub_plan(hz) && o705_sub_plan(S.hz) && !atvif_claimed())
+#endif
+        if (stock_can_follow(hz,dial)) return stock_follow(hz,dial);
+        /* New RF path, failed checks and explicit retries use the
+         * full silent sequence, including synthesizer initialization. */
+        listen_reset(SA_OFF);
+        if (gate(G_HOLD) != IFD_OK) { lost("stock retune hold"); return O705_EIO; }
+    }
+#endif
     S.hz = hz; s_dial = dial;
     pre_cut(dial);
     row = rf_follow(hz);
     if (!rfp_active()) { R.why = O705_RXW_RFPATH; return O705_EIO; }
-    if (row != RFP_T_ROW && !R.held && !diff_but13()
+    if (row != RFP_T_ROW && !R.held && !diff_but13(&S)
         && ((hz < IFD_F_LOCK && old < IFD_F_LOCK) || (hz >= IFD_F_LOCK && old >= IFD_F_LOCK && ifp_lo(hz, if_plan) == ifp_lo(old, if_plan)))) {
         rx_tune_nco++;
         if (sync() != IFD_OK) return O705_EIO;                              /* (word 13 only) */
-        tune(hz);
+        if (!tune(hz) && boot_path == BOOT_DUAL) { stop(); return O705_EIO; }
         if (!R.tune_ok) tune_say();
         return O705_OK;
     }
@@ -862,10 +1234,10 @@ static int set_freq(uint32_t dial)
     if (diff() || hz >= IFD_F_LOCK) {                                   /* stock retune: word 01 bit 0, the words, [tuning, lock], gate word */
         if (gate(ifd.w[1] | 1u) != IFD_OK || sync() != IFD_OK) return O705_EIO;
     }
-    tune(hz);
+    if (!tune(hz) && boot_path == BOOT_DUAL) { stop(); return O705_EIO; }
     if (!R.tune_ok) tune_say();
     lock_begin(hz);                                                     /* (20261219: no wait here - lock_watch finishes it) */
-    set_rx(O705_RX_RUNNING);
+    set_rx(boot_path == BOOT_DUAL && R.held ? O705_RX_HELD : O705_RX_RUNNING);
     return gate(gate_word()) == IFD_OK ? O705_OK : O705_EIO;
 }
 static int api_mode_to(int m)                                           /* enum o705_mode -> stock mode index, -1 = not here */
@@ -873,18 +1245,17 @@ static int api_mode_to(int m)                                           /* enum 
     static const int8_t map[] = { M_LSB, M_USB, M_AM, M_CW, M_RTTY, M_FM, M_WFM, M_CWR, M_RTTYR, -1, M_LSB, M_USB, M_AM, M_FM };
     return m >= 0 && m < (int)sizeof map ? map[m] : -1;
 }
-static int pbt(int width, int shift)                                    /* main/diag/m_radio.c rad_pbt: word 20 edges, SSB / AM only */
+static int pbt(int width, int shift)
 {
-    const struct fdef *f = &MD[S.mode].f[S.fil - 1];
-    int lo = f->a, hi = f->b, c, h;
-    if (!(S.mode == M_USB || S.mode == M_LSB || S.mode == M_AM)) return (width || shift) ? O705_ERANGE : O705_OK;
-    if (!width && !shift) { S.pb = 0; return apply(0); }
-    c = (lo + hi) / 2 + shift; h = (width ? width : hi - lo) / 2;
-    lo = (c - h) / 25 * 25; hi = (c + h) / 25 * 25;
-    if (lo < -8000) lo = -8000;
-    if (hi > 8000) hi = 8000;
-    if (lo >= hi || hi < 0) return O705_ERANGE;
-    S.pb = 1; S.lo = (int16_t)lo; S.hi = (int16_t)hi;
+    const struct fdef *f=&MD[S.mode].f[S.fil-1];
+    if (!(MD[S.mode].flags&1) || (f->form!=1 && f->form!=2))
+        return (width||shift)?O705_ERANGE:O705_OK;
+    if (!width && !shift) { S.pb=0; return apply(0); }
+    int mid=f->form==1?(f->a+f->b)/2:(f->a?f->a:S.pitch);
+    if (!width) width=f->form==1?f->b-f->a:f->b;
+    int lo,hi;
+    pbt45_edges(mid,S.mode==M_AM,&width,&shift,&lo,&hi);
+    S.pb=1; S.lo=(int16_t)lo; S.hi=(int16_t)hi;
     return apply(0);
 }
 static int mute(int on)
@@ -931,6 +1302,9 @@ unsigned rx_bt_mic_db(void) { return BTR.mic; }
 int rx_af_open(void) { return R.on && !R.held && R.sq_open && !R.muted; }
 int rx_command(uint16_t type, const uint8_t *p, uint16_t n, int *detail)
 {
+#if O705_RX_BENCH
+    if (type!=O705_MSG_RX_STOP && !rfp_uhf_poll(1)) return O705_EIO;
+#endif
     uint8_t v = p && n >= 1 ? p[0] : 0;
     int r;
     (void)detail;
@@ -940,7 +1314,7 @@ int rx_command(uint16_t type, const uint8_t *p, uint16_t n, int *detail)
     case O705_MSG_SET_FREQ: {
         const struct o705_set_freq *f = (const void *)p;
         if (f->vfo > 1) return O705_EINVAL;
-        if (!o705_rx_ok(f->hz)) return O705_ERANGE;                     /* (20261219: not into 200-400 MHz either, o705api.h) */
+        if (!o705_dial_ok(f->hz)) return O705_ERANGE;                     /* (20261219: not into 200-400 MHz either, o705api.h) */
         if (f->vfo == 1) return O705_ENOTIMPL;                          /* (VFO B: the application's own in M1) */
         W.hz = f->hz; R.state_dirty = 1;
         pre_cut(f->hz);                                                 /* (also stored: RX_START starts without it) */
@@ -967,7 +1341,7 @@ int rx_command(uint16_t type, const uint8_t *p, uint16_t n, int *detail)
         return apply(change); }
     case O705_MSG_SET_PBT: {
         const struct o705_set_pbt *b = (const void *)p;
-        if (b->width_hz > 8000 || (b->width_hz && b->width_hz < 100) || b->shift_hz < -2000 || b->shift_hz > 2000) return O705_EINVAL;
+        if (b->width_hz > (W.mode==M_AM?10000:8000) || (b->width_hz && b->width_hz < 100) || b->shift_hz < -2000 || b->shift_hz > 2000) return O705_EINVAL;
         W.width = (int16_t)b->width_hz; W.shift = b->shift_hz;
         if (!R.on) return O705_OK;
         if ((r = chk()) != O705_OK) return r;
@@ -1011,7 +1385,7 @@ int rx_command(uint16_t type, const uint8_t *p, uint16_t n, int *detail)
         W.sql = v; R.sql = v;
         if (!R.on) return O705_OK;
         if ((r = chk()) != O705_OK) return r;
-        if (!v) { R.sq_open = 1; return gate(gate_word()) == IFD_OK ? O705_OK : O705_EIO; }
+        if (!v) { R.sq_open = 1; R.state_dirty = 1; return gate(gate_word()) == IFD_OK ? O705_OK : O705_EIO; }
         return O705_OK;                                                 /* (decided at the next status poll) */
     case O705_MSG_SET_AF:
         if (W.af != v) R.state_dirty = 1;
@@ -1053,26 +1427,219 @@ static int nsql_thr(void) { return 81 - (int)R.sql * 80 / 255; }
  * transmission over 1 s). At the end of the window the poll comes at once: the first reading is a fresh, settled one.
  * 300 ms = the DSP's ~100 ms (hold release + fade-in + PAVG settled to 0.1 dB) + two meter periods (2 x 125 ms) of margin. */
 #define RX_SETTLE_MS 300u
+#if STOCK_AUDIO
+static void listen_reset(int phase)
+{
+    listen.crossing=0;
+    listen.phase = phase;
+    listen.keys = stock_key_frames;
+    listen.since = ms_now();
+    listen.meter = listen.good = listen.moved = 0;
+    R.held = 1;
+    R.sq_open = 0;
+    ifd.m.noise_valid = 0;
+    PV.ok = 0;
+    if (R.on) set_rx(O705_RX_HELD);
+}
+static int listen_hold(void)
+{
+    int was_live = listen.phase == SA_LIVE;
+    listen_reset(SA_WAIT);
+    if (ifd_word01(G_HOLD) == IFD_OK) {
+        if (was_live) log_printf("stock: RX held, lock or fresh reports lost");
+        return 1;
+    }
+    lost("stock RX hold failed");
+    return 0;
+}
+static int listen_watch(uint32_t t)
+{
+    if (listen.phase == SA_OFF) return 1;
+    if (!stock_in_operate || stock_uncertain || !hmi_sub_ok || sub_fw_open != 0 ||
+        !rails_pwrs_is_on() || !rfp_active()) {
+        lost("stock RX path lost");
+        return 0;
+    }
+    /* Direct sampling uses no LO below 25 MHz. Require a new key report
+     * after a lock loss. An old report may not re-arm a subsequent tune. */
+    /* On a same-path LO step only, allow the synthesizer a short
+     * reacquisition with AF closed. This window is never extended by a dial
+     * burst. A missing lock still goes through the full held-state probe. */
+    if (listen.crossing && listen.phase==SA_LIVE && S.hz>=IFD_F_LOCK) {
+        int locked=ifd_pll_locked();
+        uint32_t elapsed=t-listen.crossing_at;
+        if (elapsed>=45u || t-listen.meter>=SA_FRESH_MS || t-stock_key_ms>=SA_FRESH_MS) {
+            if (!locked || listen.crossing==2) return listen_hold();
+            listen.crossing=0;
+        } else if (!locked) {
+            if (listen.crossing==1 && ifd_word01(G_BASE)!=IFD_OK) {lost("stock step mute");return 0;}
+            listen.crossing=2;
+            return 1;
+        }
+    }
+    if (S.hz >= IFD_F_LOCK && !ifd_pll_locked()) {
+        if (listen.phase != SA_WAIT) return listen_hold();
+        /* Stay silent without flooding the state ring on a prolonged loss. */
+        listen.keys = stock_key_frames;
+        listen.since = t;
+    }
+    if (listen.phase >= SA_PROBE && (t - stock_key_ms >= SA_FRESH_MS ||
+                                     t - listen.meter >= SA_FRESH_MS))
+        return listen_hold();
+    return 1;
+}
+static int listen_meter(uint32_t t)
+{
+    if (listen.phase == SA_OFF) return 0;
+    if (listen.crossing && S.hz>=IFD_F_LOCK && !ifd_pll_locked()) return 0;
+    if (ifd.m.ovf || ifd.m.raw >= 1023u) { listen_hold(); return 0; }
+    if (listen.phase == SA_WAIT) {
+        if (stock_key_frames == listen.keys || t - stock_key_ms >= SA_FRESH_MS ||
+            t - listen.since < 20u || ifd.m.raw || !(ifd.w[1] & 1u)) return 0;
+        /* A held DSP returns zero. Release hold with ALL audio routes closed
+         * before asking for two fresh in-band readings. Spectrum, tone and
+         * identity replies cannot unlock the speaker. */
+        if (ifd_word01(G_BASE) != IFD_OK) { lost("stock RX probe failed"); return 0; }
+        listen.phase = SA_PROBE;
+        listen.since = listen.meter = t;
+        return 0;
+    }
+    if (t - listen.since < 40u || (ifd.w[1] & 1u)) return 0;
+    if (!ifd.m.raw) {
+        /* AGC OFF and weak-signal floors can both give a zero S-meter.
+         * Require a new valid in-band PAVG read in that case. */
+        uint32_t reads = PV.reads;
+        pv_poll(t);
+        if (PV.reads == reads) { listen.good = 0; return 0; }
+    }
+    listen.meter = t;
+    listen.crossing=0;
+    listen.moved = 0;
+    if (listen.phase == SA_PROBE && ++listen.good >= 2) {
+        /* Apply the current sample's SQL decision before opening AF. */
+        listen.phase = SA_LIVE;
+        R.held = 0;
+        set_rx(O705_RX_RUNNING);
+        log_printf("stock: RX running %s, fresh panel and meter; no tune readback",
+                   S.hz < IFD_F_LOCK ? "direct" : "PLL locked");
+    }
+    return listen.phase == SA_LIVE;
+}
+#endif
 static uint32_t rx_t_settle;                /* ms_now() | 1 when the window started, 0 = none */
 uint32_t rx_settles;                        /* windows completed (tests) */
+#if BI_OWNER_BENCH
+/* Local, simplex only. Stock reports no FPGA word. This predicate cannot
+ * confirm an OTA trial and never modifies R.tune_ok or O705_ST_TUNED. */
+static int stock_rx_fresh(uint32_t hz)
+{
+    uint32_t t=ms_now();
+    return boot_path==BOOT_DUAL && stock_in_operate && !stock_uncertain &&
+        sub_fw_open==0 && hmi_sub_ok && !sub_link_dead() &&
+        rails_pwrs_is_on() && rfp_active() && R.on && !R.held &&
+        R.rx==O705_RX_RUNNING && S.hz==hz && W.hz==hz &&
+        listen.phase==SA_LIVE && !listen.crossing && t-stock_key_ms<SA_FRESH_MS &&
+        t-listen.meter<SA_FRESH_MS && !R.lock_pend &&
+        (hz<IFD_F_LOCK || ifd_pll_locked());
+}
+int rx_stock_for_ptt(uint32_t hz)
+{
+#if O705_RX_BENCH
+    extern int atvif_claimed(void);
+    if (!o705_rx_ok(hz) || atvif_claimed()) return 0;
+#endif
+    return stock_rx_fresh(hz);
+}
+#if O705_RX_BENCH
+int rx_bench_fresh(void)
+{
+    return o705_sub_plan(S.hz) && !listen.moved && stock_rx_fresh(S.hz);
+}
+int rx_atv_stream_ok(void){return o705_sub_plan(S.hz) && stock_rx_fresh(S.hz);}
+unsigned rx_bench_lock(void)
+{
+    if (!R.on || !o705_sub_plan(S.hz)) return 0;
+    return S.hz<IFD_F_LOCK ? 2u : (unsigned)!!ifd_pll_locked();
+}
+#endif
+/* The TX path used mode 0 from RX, so stay in operate. Re-send RX Hz,
+ * power/LED byte and front-panel state. Reopen audio only after new
+ * sensor and level samples, including when key-up was abandoned. */
+int rx_stock_after_ptt(int cleared)
+{
+    listen_reset(SA_OFF);
+    if (!cleared || !stock_in_operate || !stock_tune(S.hz,1) || !stock_panel()) {
+        stock_uncertain=1;
+        log_printf("stock: PTT return lost; TX locked and RX held");
+        return 0;
+    }
+    ifd_lock_reset();
+    listen_reset(SA_WAIT);
+    return 1;
+}
+#endif
 void rx_after_tx(void) { rx_t_settle = ms_stamp_of(ms_now()); PV.ok = 0; }
 void rx_poll(void)
 {
+#if O705_RX_BENCH
+    if (!rfp_uhf_poll(0)) return;
+#endif
     uint32_t t = ms_now();
+#if BI_OWNER_BENCH
+    if (recovery.due) { recover_voice(t); t=ms_now(); }
+#endif
     if (R.on) {
-        if (!ifd_alive()) lost("FPGA / IF-DSP not running any more");
+        if (boot_path == BOOT_DUAL && sub_link_dead()) lost("stock link lost");
+        else if (!ifd_alive()) lost("FPGA / IF-DSP not running any more");
         else {
             lock_watch();
+#if STOCK_AUDIO
+            if (boot_path == BOOT_DUAL && !listen_watch(t)) return;
+#endif
             if (rx_t_settle && (int32_t)(t - rx_t_settle) < (int32_t)RX_SETTLE_MS) { }   /* v05: settling after a transmission: no reading (20261219v13: signed - rx_t_settle = ms_now() | 1 can be 1 ms AHEAD of t, the unsigned difference then wrapped and the window was skipped: fw-tx meter_release) */
-            else if (t - R.t_meter >= 125u || rx_t_settle) {
+            else if (t - R.t_meter >= 125u || rx_t_settle
+#if STOCK_AUDIO
+                     /* Ask for a fresh level promptly after a live tune.
+                      * A burst of encoder events never postpones the poll. */
+                     || (boot_path == BOOT_DUAL &&
+                         ((listen.crossing && t-R.t_meter>=10u) ||
+                         ((listen.moved || listen.phase == SA_PROBE || listen.phase == SA_WAIT) &&
+                         t - R.t_meter >= 50u)))
+#endif
+                    ) {
                 int got;
                 if (rx_t_settle) { rx_t_settle = 0; rx_settles++; }
                 R.t_meter = t;
+#if BI_FLOW_LAB || STOCK_AUDIO
+                /* A tone, identity or scope reply cannot renew a previous
+                 * class-1 S-meter reading. The invalid sentinel is local
+                 * to this poll and is never exposed to the UI. */
+                uint16_t prev = ifd.m.raw;
+                if (boot_path == BOOT_DUAL) ifd.m.raw = 0xffffu;
+#endif
                 got = ifd_status_poll();
+#if STOCK_AUDIO
+                if (boot_path == BOOT_DUAL) {
+                    if (ifd.m.raw == 0xffffu) { ifd.m.raw = prev; got = 0; }
+                    else if (!got || !listen_meter(t)) got = 0;
+                    /* A tone/scope reply on the next channel cannot extend
+                     * the old channel's listening window. Allow a retry. */
+                    if (!got && listen.moved && t - listen.meter >= 200u && !listen_hold()) return;
+                }
+#elif BI_FLOW_LAB
+                if (boot_path == BOOT_DUAL) {
+                    if (ifd.m.raw == 0xffffu) ifd.m.raw = prev;
+                    else if (got && R.tune_ok && !R.held && !(ifd.w[1] & 1u) &&
+                             !ifd.m.ovf && ifd.m.raw && ifd.m.raw < 1023u)
+                        bi_health_sample();
+                }
+#endif
                 if (got) {
                     struct o705_meter m;
                     int open = 1;
                     rx_meter = ifd.m;
+                    if (boot_path == BOOT_DUAL && R.tune_ok && !R.held && !(ifd.w[1] & 1u))
+                        stock_sample = t;
                     rx_tone_heard();                                            /* 20261218: the class-A word of the tone squelch */
                     rx_dbm10 = rx_smeter_dbm10(S.hz, ifd.m.raw, rfp_preamp(), rfp_att());   /* (20261220: the P.AMP level 0 / 1 / 2) */ rx_floor = ifd.m.raw < O705_SM_FLOOR_RAW;
                     if (!(ifd.w[1] & 1u)) {                             /* (held: the DSP reports level 0 - the decision stays) */
@@ -1083,10 +1650,16 @@ void rx_poll(void)
                             if (open && !R.sq_open) rx_nsql_opens++;
                         } else if (R.sql && (!ifd.m.raw || s_scale(S.hz, rx_dbm10) < R.sql)) open = 0;
                         (void)noise_mode;
+#if STOCK_AUDIO
+                        if (boot_path == BOOT_DUAL) {
+                            if (open != R.sq_open) { R.sq_open = open; R.state_dirty = 1; }
+                            if (gate(gate_word()) != IFD_OK) { lost("stock RX audio gate failed"); return; }
+                        } else
+#endif
                         if (open != R.sq_open) { R.sq_open = open; R.state_dirty = 1; gate(gate_word()); }
                     }
                     memset(&m, 0, sizeof m);
-                    if (!R.held) pv_poll(t);                                /* v13: PAVG (our program only: ifd_dbg_raw; never while TX holds the DSP - rx_poll waits) */
+                    if (!R.held && !(STOCK_AUDIO && boot_path == BOOT_DUAL && !ifd.m.raw)) pv_poll(t);                                /* v13: PAVG (our program only: ifd_dbg_raw; never while TX holds the DSP - rx_poll waits) */
                     rx_ext_dbm10 = pv_level(R.held ? 0 : (int)ifd.m.raw, rx_dbm10, t, &rx_ext_flags);
                     m.s_raw = (uint16_t)((R.held ? 0 : ifd.m.raw) | (unsigned)rx_ext_flags); m.dbm_x10 = (int16_t)rx_ext_dbm10;
                     rt_event(O705_EV_METER, &m, sizeof m);
@@ -1103,7 +1676,18 @@ void rx_poll(void)
     if (R.on) rx_eq_poll();                 /* v21: a changed receive equalizer (also one made while the transmitter held the IF-DSP) */
     if (R.on) rx_tone_poll();               /* 20261218: a changed receive tone (also one made while the transmitter held the IF-DSP) */
     if (R.on) health(t);
-    { static int led = -1; static uint32_t t_led; int want = R.on; if (want != led && t - t_led >= 500u) { t_led = t; if (hmi_rx_led(want) == 0) led = want; } }   /* v09: the RX LED (green) while receiving */
+    /* BUSY shows a carrier passing the receive gates. AF gain and mute
+       change listening volume only. Leave TX indication to the sub. */
+    if (!tx_rx_busy()) {
+        static int led = -1;
+        static uint32_t t_led;
+        int want = R.on && !R.held && R.rx == O705_RX_RUNNING &&
+                   R.sq_open && (!rx_tsql() || rx_tone_ok());
+        if (want != led && t - t_led >= 80u) {
+            t_led = t;
+            if (hmi_rx_led(want) == 0) led = want;
+        }
+    }
     if (R.state_dirty) state_send();
 }
 
@@ -1112,7 +1696,7 @@ int rx_level(int which) { return which == 1 ? W.af : which == 2 ? W.rf : which =
 /* ---- the service console's `status` line */
 int rx_describe(char *o, int cap)
 {
-    static const char *const st[] = { "not started", "starting", "RUNNING", "HELD (PLL not locked)", "unlocked", "FAILED" };
+    static const char *const st[] = { "not started", "starting", "RUNNING", "HELD (check plan, lock, panel and meter)", "unlocked", "FAILED" };
     static const char *const why[] = { "", "image", "PWRS", "FPGA", "IF-DSP", "IF-DSP link", "RF path", "sub-CPU" };
     uint32_t hz = R.on ? S.hz : W.hz;
     int fil = R.on ? S.fil : W.fil, n;
@@ -1139,9 +1723,31 @@ int rx_describe(char *o, int cap)
 uint32_t rx_scope_frames, rx_scope_xrun;
 static uint32_t sc_words, sc_last_word, sc_t_frame, sc_opens, sc_word_fails;
 uint8_t rx_scope_last[O705_SCOPE_BINS], rx_scope_last_span, rx_scope_last_flags; uint32_t rx_scope_last_seq;   /* the last frame (console `scope dump`) */
+/* In WFM the FPGA routes 57 kHz RDS baseband onto DFR_RXIF.
+ * Keep RDS and audio. Window the separate 100 kHz RF scope instead.
+ * Unsupported resource combinations must never publish RDS as RF. */
+static unsigned scope_wire(void)
+{
+    return !SC.tx && S.mode==M_WFM && SC.span<4 && rx_wide_ok && !rx_wide_iq ? 4u:SC.span;
+}
+static int scope_rx_bins(uint8_t *bins,unsigned wire)
+{
+    if (wire!=scope_wire()) return 0;
+    if (SC.tx || S.mode!=M_WFM || SC.span>=4) return 1;
+    if (wire!=4) return 0;
+    /* 240 bins, DC at 120. Pull outward from the edges so unread
+       source bins are never overwritten. Q100 positions are exact. */
+    for(int i=0;i<240;i++){
+        int j=i<120?i:359-i;
+        int pos=12000+(j-120)*(48>>SC.span);
+        int k=pos/100,r=pos%100;
+        bins[j]=(bins[k]*(100-r)+bins[k+1]*r+50)/100;
+    }
+    return 1;
+}
 static int scope_word(void)
 {
-    uint32_t w = 0x6C000000u | (uint32_t)SC.rate << 16 | (uint32_t)SC.span << 8 | SC.avg;
+    uint32_t w = 0x6C000000u | (uint32_t)SC.rate << 16 | (uint32_t)scope_wire() << 8 | SC.avg;
     int ok = put(w) == IFD_OK;
     sc_word_fails = ok ? 0 : sc_word_fails + 1;
     sc_words++; sc_last_word = ok ? w : 0xFFFFFFFFu;
@@ -1150,7 +1756,7 @@ static int scope_word(void)
 int rx_scope_cfg(const struct o705_scope_cfg *c)
 {
     if (c->span > 8 || c->avg > 8) return O705_EINVAL;
-    if ((R.on ? S.hz : W.hz) > 25000000u && c->span > 5) return O705_ERANGE;  /* the IF window above 25 MHz (SM p76) */
+    if (c->span > o705_scope_limit(R.on ? S.hz : W.hz)) return O705_ERANGE;
     if (c->span > 3 && (!rx_wide_ok || rx_wide_iq)) return O705_ERANGE;         /* v08: the wide path hung the IF-DSP on the radio: off until widespan=1 */
     SC.span = c->span; SC.avg = c->avg;
     if (!SC.on || !R.on) return O705_OK;
@@ -1158,12 +1764,47 @@ int rx_scope_cfg(const struct o705_scope_cfg *c)
     ifd_scope_unfresh();
     return scope_word() ? O705_OK : O705_EIO;
 }
+#if BI_USB_ONESHOT && BI_OWNER_BENCH && BI_ATV_IF_LAB
+extern int atvif_claimed(void);
+/* Only physical RX anchors already within the stock receiver ranges.
+ * Never change the dial, PLL, RF bank, TX or a persistent setting. */
+static int atvif_anchor(uint32_t hz)
+{
+    return hz==178250000u || hz==438000000u || hz==400000000u ||
+           hz==470000000u || hz==469999000u || hz==199999000u || hz==199999999u;
+}
+int atvif_safe(uint32_t dial, int delta)
+{
+    if (!atvif_anchor(dial) || delta < -8388608 || delta > 8388607) return 0;
+    int centre=(int)ifp_word(dial,IFP_STOCK)+delta;
+    /* Keep the target (centre + 12 kHz) and an additional 192 kHz
+     * guard inside one Nyquist zone. Do not allow a mirror crossing. */
+    return centre > 192000 && centre+12000 < (int)IFP_FS/2-192000;
+}
+int atvif_ready(void)
+{
+    uint32_t hz=rx_tuned_hz();
+    return !SC.on && !SC.tx && !listen.moved && W.api_mode==O705_MODE_FM &&
+           !(vfo_state_bits() & (O705_SV_SPLIT|O705_SV_RIT|O705_SV_DTX|O705_SV_XFC)) &&
+           !W.pre && !W.att && !ifd.m.ovf && atvif_anchor(hz) &&
+           stock_rx_fresh(hz);
+}
+int atvif_offset(int hz)
+{
+    if ((hz && !atvif_safe(rx_tuned_hz(),hz)) || tx_rx_busy() || chk()!=O705_OK) return 0;
+    uint32_t w=0x12000000u | ((uint32_t)hz & 0x00ffffffu);
+    return rx_allowed(w) && put(w)==IFD_OK;
+}
+#endif
 int rx_scope_open(const struct o705_stream_open *o)
 {
+#if BI_USB_ONESHOT && BI_OWNER_BENCH && BI_ATV_IF_LAB
+    if (atvif_claimed()) return O705_EBUSY;
+#endif
     if (o->ring_id != O705_RING_SCOPE || o->format != O705_SCOPE_FMT_240 || (o->rate != 10 && o->rate != 20 && o->rate != 30)) return O705_EINVAL;
     if (!R.on) return O705_ESTATE;
     if (chk() != O705_OK) return O705_EIO;
-    if (S.hz > 25000000u && SC.span > 5) SC.span = 5;
+    if (SC.span > o705_scope_limit(S.hz)) SC.span = (uint8_t)o705_scope_limit(S.hz);
     if (SC.span > 3 && (!rx_wide_ok || rx_wide_iq)) SC.span = 0;               /* (v08: the wide path only with widespan=1) */
     SC.rate = (uint8_t)(o->rate / 10u);
     if (!scope_word()) log_printf("rx: scope word 6C not taken by the IF-DSP link: stream open all the same, sent again within 1 s");   /* (v04: v03 gave EIO and stayed closed) */
@@ -1204,7 +1845,7 @@ int rx_scope_tx(int on)
     return 1;
 }
 void rx_scope_tx_poll(uint32_t t) { if (SC.tx && SC.on) scope_poll(t); }
-static void scope_poll(uint32_t t)
+static void scope_collect(uint32_t t)
 {
     uint8_t m[O705_MSG_MAX];
     struct o705_hdr *h = (struct o705_hdr *)(void *)m;
@@ -1212,6 +1853,11 @@ static void scope_poll(uint32_t t)
     unsigned span = 0, flags = 0; uint32_t n = 0;
     ifd_scope_poll();
     int got = ifd_scope_frame(f->bins, &span, &flags, &n);
+#if O705_RX_BENCH
+    if (got && !SC.tx && (!o705_sub_plan(S.hz) || (!o705_rx_ok(S.hz) && R.held)))
+        memset(f->bins,0,sizeof f->bins);
+#endif
+    if (got) {got=scope_rx_bins(f->bins,span);span=SC.span;}
     if (got && SC.tx && rx_scope_tx_drop) { rx_scope_tx_dropped++; got = 0; }     /* v23: `tx scope nodraw`: read from the link, not drawn */
     if (got) {
         h->len = (uint16_t)O705_MSG_MAX; h->type = O705_EV_SCOPE; h->seq = ++SC.seq;
@@ -1225,8 +1871,39 @@ static void scope_poll(uint32_t t)
             if (t - SC.t_xrun >= 1000u) { struct o705_set_u8 r = { O705_RING_SCOPE, { 0, 0, 0 } }; SC.t_xrun = t; rt_event(O705_EV_STREAM_XRUN, &r, sizeof r); }
         }
     }
+}
+#if BI_OWNER_BENCH
+/* Foreground only, after a codec call has returned. Never call rx_poll,
+ * frequency or command processing from here. The ordinary path still owns
+ * all 6C changes, retry timers and recovery. Collect only an announced reply
+ * on the existing fast receive link. No extra transfers when HSK0 is low. */
+void rx_voice_scope(void)
+{
+    static uint8_t servicing;
+    if (servicing || !R.on || R.held || R.lock_pend || R.rx!=O705_RX_RUNNING ||
+        S.mode!=M_FM || S.hz!=ov_status.hz || recovery.due || rx_t_settle ||
+        !SC.on || SC.tx || SC.rate!=3 || SC.span<6 || SC.span>8 ||
+        ((sc_last_word>>8)&255u)!=SC.span || ifd_sc40.fallback ||
+        ov_claim || tx_rx_busy()) return;
+    ov_time.check++;
+    if (!dl_hsk0()) return;
+    servicing=1;
+    uint32_t before=rx_scope_frames;
+    scope_collect(ms_now());
+    ov_time.taken+=rx_scope_frames-before;
+    servicing=0;
+}
+#endif
+static void scope_poll(uint32_t t)
+{
+    /* Changing modulation need not send a new scope configuration. */
+    if (!SC.tx && sc_last_word!=0xffffffffu && ((sc_last_word>>8)&255)!=scope_wire()) {
+        ifd_scope_unfresh();
+        scope_word();
+    }
+    scope_collect(t);
     if (t - SC.t_chk >= 1000u) {                /* no frame for 1 s: the word once more (diag: a word in the ~5 us before a frame is lost) */
-        if (ifd_scope_count() == SC.seen) scope_word();
+        if (ifd_scope_count() == SC.seen || sc_last_word==0xffffffffu || t-sc_t_frame>=1000u) scope_word();
         SC.seen = ifd_scope_count(); SC.t_chk = t;
     }
 }
@@ -1265,7 +1942,11 @@ int rx_wide_word(uint32_t w)
     if (tx_rx_busy()) return O705_ESTATE;
     if ((r = chk()) != O705_OK) return r;
     if (w & 0x00030000u) {
-        if (SC.span > 3) { SC.span = 3; if (SC.on) (void)scope_word(); R.state_dirty = 1; }
+#if BI_USB_ONESHOT && BI_OWNER_BENCH && BI_ATV_IF_LAB
+        /* Scope is already closed. Preserve its configuration for the next open. */
+        if (!atvif_claimed())
+#endif
+        if (scope_wire()>3) { rx_wide_iq=1; if(SC.span>3)SC.span = 3; if (SC.on) (void)scope_word(); R.state_dirty = 1; }
         rx_wide_iq = 1;
     } else rx_wide_iq = 0;
     {   /* two words: the IF-DSP's route 7E 57 0m 00 (dsp/src/wide.inc: an extension sub-function, so no other word pays for its test)
@@ -1275,6 +1956,23 @@ int rx_wide_word(uint32_t w)
         r = put(w) == IFD_OK;
         return put(d) == IFD_OK && r ? O705_OK : O705_EIO;
     }
+}
+/* Independent of the CW oscillator. No UI-controlled continuous sound. */
+unsigned tap45_sent;
+int rx_tap45(unsigned hz,unsigned packed)
+{
+    unsigned ms=packed&255,level=packed>>8;
+    /* App only. 20/30 are packed key sample IDs, not tone frequencies. */
+    int pcm=(hz==20 || hz==30) && ms==104;
+    if(!level || level>100 || (!pcm && (hz<600 || hz>1500 || hz%10 || ms<30 || ms>64)))return O705_EINVAL;
+    static uint32_t last;
+    uint32_t t=ms_now();
+    if(!R.on || R.held || R.rx!=O705_RX_RUNNING || R.muted || !S.af ||
+       S.stone || cw_on() || tx_rx_busy() || chk()!=O705_OK ||
+       (tap45_sent && t-last<75u))return O705_ESTATE;
+    if(put(0x4e000000u|((hz/10)<<16)|(level<<8)|ms)!=IFD_OK)return O705_EIO;
+    last=t;tap45_sent++;
+    return O705_OK;
 }
 int rx_cw_tone(int on, unsigned pitch_hz)   /* 0 = sent */
 {
@@ -1321,9 +2019,15 @@ int rx_restart(int why)
 {
     struct o705_fault f = { O705_FAULT_RX_RESTART, 0, 0, 0 };
     int rate = SC.on ? SC.rate : 0, r;
-    static const char *const nm[] = { "", "no scope frame for 2 s", "reply flood", "6C word not taken 3 times", "console" };
+    static const char *const nm[] = { "", "no scope frame for 2 s", "reply flood", "6C word not taken 3 times", "console", "voice RX link lost" };
     rx_restarts++; rx_restart_why = (uint32_t)why; rx_restart_ms = ms_now();
-    log_printf("rx: HEALTH: %s - receiver restarted from the built-in images (restart %u)", why >= 1 && why <= 4 ? nm[why] : "?", rx_restarts);
+    log_printf("rx: HEALTH: %s - receiver restarted from the built-in images (restart %u)", why >= 1 && why <= 5 ? nm[why] : "?", rx_restarts);
+#if BI_OWNER_BENCH
+    if (ov_status.mode && !ov_claim && !tx_rx_busy()) {
+        if(txa_play_running()) txa_play_stop();
+        ov_rx_lost();
+    }
+#endif
     stop();
     r = start();
     if (r == O705_OK && rate) {                 /* the stream as it was */
@@ -1335,20 +2039,46 @@ int rx_restart(int why)
     rt_event(O705_EV_FAULT, &f, sizeof f);
     return r;
 }
+#if BI_OWNER_BENCH
+static void recover_voice(uint32_t t)
+{
+    /* Only a previously running RX can schedule one attempt. An explicit
+     * stop, mode change, power fault or pending TX cancels it. start()
+     * rechecks the stock identity and rails, then waits for fresh lock. */
+    if (R.on || R.rx!=O705_RX_FAILED || W.hz!=recovery.hz ||
+        W.mode!=recovery.mode || !voice_idle() || rx_restarts>=3 ||
+        (rx_restart_ms && t-rx_restart_ms<20000u)) {
+        recovery.due=0;
+        return;
+    }
+    if ((int32_t)(t-recovery.due)<0) return;
+    recovery.due=0;
+    int rc=rx_restart(5);
+    log_printf("voice: single RX restart rc=%d",rc);
+}
+#endif
 static void health(uint32_t t)
 {
-    static uint32_t t_s, rep0, t_open;
+    static uint32_t t_open;
     int why = 0;
     if (SC.on && !sc_t_frame && !t_open) t_open = t;
-    if (!SC.on) t_open = 0;
+    if (!SC.on || sc_t_frame) t_open = 0;
+#if BI_OWNER_BENCH
+    if (tx_rx_busy() || ov_claim) { t_open=0; return; }
+    if (SC.on && !sc_t_frame && t_open && t-t_open>3000u) why=1;
+#endif
     if (SC.on && sc_t_frame && (int32_t)(t - sc_t_frame) > 2000) why = 1;   /* (20261219v07: signed - t may be older than a restart that ran inside this pass and set sc_t_frame / rx_restart_ms; unsigned, that read as 49 days and restarted again) (frames came, then stopped: a program that never sends frames is not restarted for it) */
-    if (t - t_s >= 1000u) { if (t_s && ifd.m.replies - rep0 > 4000u) why = 2; rep0 = ifd.m.replies; t_s = t; }
+    if (t - health_t >= 1000u) {
+        if (health_t && ifd.m.replies - health_replies > 4000u) why = 2;
+        health_replies=ifd.m.replies;
+        health_t=t;
+    }
     if (sc_word_fails >= 3) why = 3;
     if (!why || (rx_restart_ms && (int32_t)(t - rx_restart_ms) < 20000)) return;
     if (rx_restarts >= 3) { static int said; if (!said) { said = 1; log_printf("rx: HEALTH: reason %d again after 3 restarts: no more automatic restarts (console `rx restart`)", why); } return; }
     sc_word_fails = 0; t_open = 0;
     rx_restart(why);
-    t_s = 0;
+    health_t = 0;
 }
 
 /* ------------------------------------------------------------------ v21: the equalizer payload (7E 08 TX / 7E 09 RX, IF-DSP 23W,
@@ -1473,3 +2203,48 @@ int rx_eq_console(const char *a, char *o, int cap)
                                 !R.on ? "(sent at the receiver start)" : RQ.pending ? "(pending: sent when the transmitter gives the IF-DSP back)" : "(sent)");
     return n;
 }
+
+#if BI_LAN_REPLAY || BI_FIELD31
+/* Independent of the operator audio gate. No command echo or status flag
+ * can manufacture DDC movement. Also used once at paired .38 cold start. */
+uint32_t trial31_dbg[8];
+int trial31_rx(void)
+{
+    static uint32_t meter, keys, hz, adc, ddc, good;
+    uint32_t t=ms_now(), w[MB_DBG_W]={0};
+    char why[64];
+    if (listen.phase!=SA_LIVE || listen.crossing || listen.moved || !stock_in_operate || stock_uncertain ||
+        !hmi_sub_ok || sub_link_dead() || sub_fw_open || !R.on || R.held ||
+        !rfp_active() || !rails_pwrs_is_on() || R.rx!=O705_RX_RUNNING ||
+        (ifd.w[1]&1u) || t-stock_key_ms>=400 || t-listen.meter>=300 ||
+        (!!ifd_pll_locked()!=(S.hz>=IFD_F_LOCK))) { good=0; return 0; }
+    if (listen.meter==meter || stock_key_frames==keys) return 0;
+    if (hz!=S.hz || listen.meter-meter>400) good=0;
+    meter=listen.meter; keys=stock_key_frames; hz=S.hz;
+    ++trial31_dbg[0];
+    int valid=mb_dbg_read(w,0,why,sizeof why);
+    trial31_dbg[1]=valid; trial31_dbg[2]=w[16]; trial31_dbg[3]=w[30];
+    trial31_dbg[4]=w[19]; trial31_dbg[5]=w[23]; trial31_dbg[6]=w[31];
+    const uint32_t expected=ifp_word(hz,IFP_STOCK);
+    if (valid!=2 || w[1]<MB_DBG_V11 || (w[4]&0x13u)!=2u ||
+        !(w[17]>>16) || (w[16]&0x3fffffffu)!=expected || w[30]!=expected ||
+        (w[31]>>30)!=1u || !!(w[29]>>31)!=(hz<IFD_F_LOCK) ||
+        !w[19] || !w[23] || (good && ((int32_t)(w[19]-adc)<=0 ||
+                                     (int32_t)(w[23]-ddc)<=0))) {
+        good=trial31_dbg[7]=0; return 0;
+    }
+    adc=w[19]; ddc=w[23]; trial31_dbg[7]=++good;
+    return good>=3;
+}
+#endif
+
+#if O705_RX_BENCH
+
+int rx_uhf_ok(void)
+{
+    return !SC.tx && !W.pre && !W.att && !ifd.m.ovf && ifd_alive() &&
+        W.api_mode==O705_MODE_FM && rx_bench_fresh() &&
+        !(vfo_state_bits() & (O705_SV_SPLIT|O705_SV_RIT|O705_SV_DTX|O705_SV_XFC));
+}
+void rx_uhf_fail(void) { if (R.on) lost("UHF receive trim"); }
+#endif

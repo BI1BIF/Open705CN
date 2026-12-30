@@ -24,7 +24,7 @@
 uint32_t irq_save(void);
 void irq_restore(uint32_t c);
 int rx_running(void);
-int boot_confirmed(void);
+int boot_services_ready(void);
 extern volatile uint32_t tick_ms;
 uint32_t gps_lat_ms;
 
@@ -222,7 +222,7 @@ void gps_poll(void)
 {
     uint32_t now = ms_now();
     int want = utc_cfg.gps_on || G.hold;            /* (20261220: or held by the GPS screen / an external client) */
-    if (!boot_confirmed()) return;
+    if (!boot_services_ready()) return;
     if (!G.t_conf) G.t_conf = ms_stamp_of(now);
     if (G.st != GS_OFF && G.st != GS_FAIL) g_lines();
     if (!want && G.st != GS_OFF && G.st != GS_DOWN) {            /* switched off: @GSTP @BUP when it ran, then the supply */

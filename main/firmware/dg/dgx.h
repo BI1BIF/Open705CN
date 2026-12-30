@@ -172,7 +172,7 @@ typedef struct {
 void  dgx_fmd_init(dgx_fmd_t *f, float centre, float bw, int conj);
 float dgx_fmd_step(dgx_fmd_t *f, float I, float Q);  /* one IQ pair -> frequency (Hz) */
 
-/* ---- SSTV receive: VIS detection; Martin M1 / M2, Scottie S1 / S2 / DX, Robot 36 / 72, PD90 / PD120 / PD180; sub | DGX_SSTV_LSB */
+/* ---- SSTV receive: VIS detection; J140's 23 scan profiles (maximum PD290 800 x 616); sub | DGX_SSTV_LSB */
 #define DGX_SSTV_LSB  0x10
 typedef struct {
     const struct dgx_sstv_mode *m;               /* the mode being received (0 = waiting for a VIS) */
@@ -190,7 +190,7 @@ typedef struct {
     double   spl;                                /* samples per line (pair) */
     uint32_t line, nosync;                       /* the line (pair) being received; lines without a sync seen in a row */
     int32_t  by_vote;                            /* Robot 36: the separator of this line (> 0: 2300 Hz = B-Y follows) */
-    float    sacc[4][640]; uint16_t scnt[4][640];/* the line's scan values (frequency sums), per channel and pixel */
+    float    sacc[4][800]; uint16_t scnt[4][800];/* the line's scan values (frequency sums), per channel and pixel */
     uint8_t  cr_ry[640], cr_by[640];             /* Robot 36: the last R-Y / B-Y line */
     float    sync_t, sync_next;                  /* the sync's falling edge seen for this line / for the next one (ms into the line), -1e9 none */
     float    prevf1;

@@ -88,7 +88,7 @@ class LateSub(ti.OpenSub):
             self.ident_drops = getattr(self, "ident_drops", 0) + 1; return
         return ti.OpenSub.handle(self, f)
 
-SPAN_HZ = (48000, 24000, 12000, 6000)
+SPAN_HZ = (48000, 24000, 12000, 6000, 100000, 250000, 500000, 1000000, 2000000)
 def scope_frame(rxm, span, seq):
     """what OUR IF-DSP program sends for the panorama (docs/UI_DESIGN.md 4): header Cs qq 3c ff + 60 words of 4 bins, (dBFS + 160) x 2,
     bin 120 = the dial; stations at dBm - 20 dBFS on a -125 dBFS floor (a MODEL of the frames, for the CPU side)"""
@@ -100,7 +100,7 @@ def scope_frame(rxm, span, seq):
     for hz, dbm in rxm.stations:
         k = 120 + int(round((hz - f) / bw))
         if 0 <= k < 240: bins[k] = max(0, min(255, int((dbm - 20 + 160) * 2)))
-    words = [((0xC0 | span) << 24) | (seq & 0xFF) << 16 | 60 << 8]
+    words = [((0xC0 | span) << 24) | (seq & 0xFF) << 16 | 60 << 8 | (4 if span >= 4 else 0)]
     for i in range(0, 240, 4): words.append(bins[i] << 24 | bins[i + 1] << 16 | bins[i + 2] << 8 | bins[i + 3])
     return words, bins
 
@@ -115,7 +115,7 @@ class ScopeSharc(ti.MSharc):
         now = self.b.now()
         if now < getattr(self, "sc_next", 0.0): return
         self.sc_next = now + 1.0 / (10 * rate); self.sc_seq = (getattr(self, "sc_seq", 0) + 1) & 0xFF
-        words, bins = scope_frame(self.b.rxm, (w >> 8) & 3, self.sc_seq)
+        words, bins = scope_frame(self.b.rxm, min((w >> 8) & 255, 8), self.sc_seq)
         rb.scope_sent = getattr(rb, "scope_sent", 0) + 1
         words = words + [0] * getattr(rb, "scope_pad", 2)    # 21C / 21D: 8 pad bytes, HSK0 high until clocked out (21A / B: none)
         self.pending.extend((now + dsprig.Q_W, x) for x in words)

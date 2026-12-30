@@ -111,6 +111,21 @@ static void img_autosave(void)
     memcpy(s.prefix, dg_g.mode == DG_WEFAX ? "WEFAX" : "SSTV", dg_g.mode == DG_WEFAX ? 5 : 4);
     log_printf("digi: %s picture %s %ux%u: saving (%u)", dg_mode_name(dg_g.mode), dg_img.title, dg_img.w, dg_img.rows, api_cmd(O705_MSG_IMG_SAVE, &s, sizeof s));
 }
+uint16_t *dg_album(void) {
+    /* Largest J140 mode is PD290, 800 x 616. WEFAX can use the whole arena. */
+    _Static_assert(800*616+2*320*240<=DGX_IMG_MAXW*DGX_IMG_MAXH,"SSTV album does not fit");
+    return dg_g.mode==DG_SSTV && dg_g.x && dg_img.px && dg_g.inited &&
+        dg_img.w<=800 && dg_img.h<=616 ? dg_img.px+800*616:0;
+}
+/* J140 j140_rx_distance.h, half-angle bisection for distant stations. */
+int dg_grid_km(int32_t lat,int32_t lon,int32_t lat2,int32_t lon2) {
+    const float rad=.01745329252f/1000000;
+    float a=lat*rad,b=lat2*rad,dx=dm_sinf(.5f*((float)lon2-(float)lon)*rad),dy=dm_sinf(.5f*(b-a));
+    float h=dy*dy+dm_cosf(a)*dm_cosf(b)*dx*dx;
+    a=0;b=1.570796327f;
+    for(int j=0;j<16;j++){float mid=.5f*(a+b),s=dm_sinf(mid);if(s*s<h)a=mid;else b=mid;}
+    return (int)((a+b)*6371.009f+.5f);
+}
 int dg_image_clear(void) { if (!dg_img.px || dg_img.busy) return 0; dg_img.w = dg_img.h = dg_img.rows = 0; dg_img.done = 0; dg_img.changed++; return 1; }   /* (not while one is being received) */
 
 static void wf_row(void *user, const uint8_t *row, uint32_t nbins, uint32_t idx)   /* only stores (INTEGRATION.md 4) */
@@ -121,14 +136,12 @@ static void wf_row(void *user, const uint8_t *row, uint32_t nbins, uint32_t idx)
     dg_g.wf_head++;
 }
 
-static uint32_t iq_cmd(uint16_t type, const void *p, uint16_t n) { return api_cmd(type, p, n); }
 static void stream_open(void)
 {
-    struct o705_stream_open o = { O705_STREAM_IQ, O705_RING_IQ, O705_IQ_FMT_MODE2, 0, O705_IQ_RATE };
-    iq_cmd(O705_MSG_STREAM_OPEN, &o, sizeof o);
+    api_iq_set(1);
     dg_g.open_ms = api_time_ms(); dg_g.opens++;
 }
-static void stream_close(void) { struct o705_set_u8 s = { O705_RING_IQ, { 0, 0, 0 } }; iq_cmd(O705_MSG_STREAM_CLOSE, &s, sizeof s); }
+static void stream_close(void) { api_iq_set(0); }
 
 /* set the library up for dg_g.mode / dg_g.sub: 0 or a negative library error */
 static int lib_init(void)
@@ -141,7 +154,7 @@ static int lib_init(void)
     digi_mode_t lm = lib_mode(dg_g.mode);
 
     dg_g.inited = 0;
-    if (dg_g.mode == DG_CW && dg_g.sub != 1u && !dg_nnx) {  /* 20261219: the neural reader is module CWNN: loaded first (sliced, mod_poll) */
+    if (dg_g.mode == DG_CW && dg_g.sub < DG_CW_OWNER && dg_g.sub != DG_CW_CLASSIC && !dg_nnx) {  /* 20261219: the neural reader is module CWNN: loaded first (sliced, mod_poll) */
         int st;
         dg_nnx = mod_get("CWNN", &st);
         if (!dg_nnx) {
@@ -192,6 +205,8 @@ static int lib_init(void)
         dg_g.x = (union dgx_any *)arena;
         rc = x_init(dg_g.x, dg_g.mode, dg_g.sub, &fx->queue, bytes);
     } else if (dg_dec_is(dg_g.mode)) rc = dg_dec_init(dg_g.mode, dg_g.sub, arena, bytes, &fx->queue);   /* (20261218: dg_dec.c) */
+    else if (dg_g.mode == DG_CW && dg_g.sub >= DG_CW_OWNER)
+        rc = dg_owner_init(arena, bytes, dg_g.sub);
     else if (dg_g.mode == DG_CW && dg_g.sub != 1u) {        /* the neural reader (cwnn.h; sub 1 = the classic decoder below) */
         cwnn_cfg_t nc; memset(&nc, 0, sizeof nc);
         nc.max_stations = dg_cw_nst; nc.on_result = digi_queue_put; nc.user = &fx->queue; nc.on_tones = dg_skim_tones;
@@ -232,6 +247,7 @@ int dg_start(int mode, int sub)
 {
     int rc; char db[24];
     if (mode <= DG_OFF || mode >= DG_NMODES) return -1;
+    if (mode == DG_CW && (sub < 0 || sub > DG_CW_SKIM)) return -1;
     if (mode == DG_JT4 && (sub < 0 || sub > 6)) return -1;
     if (mode == DG_JS8 && (sub < 0 || sub > 3)) return -1;
     if (mode == DG_JTTY && sub) return -1;
@@ -271,12 +287,13 @@ int dg_start(int mode, int sub)
 
 void dg_stop(void)
 {
+    if (dg_g.mode==DG_SSTV) {api_album_epoch++;api_album_status=0;}
     if (dg_g.mode != DG_OFF) {
         const digi_pstats_t *s = dg_g.pd ? digi_pdec_stats(dg_g.pd) : 0;
         log_printf("digi: %s off: %u periods, %u lines, %u skipped", dg_mode_name(dg_g.mode), s ? s->periods : 0u, dg_g.seq, s ? s->skipped : 0u);
         stream_close();
     }
-    dg_g.mode = DG_OFF; dg_g.state = DG_ST_OFF; dg_g.inited = 0; dg_g.pd = 0; dg_g.cw = 0; dg_g.x = 0; dg_g.nn = 0; dg_dec_stop(); dg_skim_off();
+    dg_g.mode = DG_OFF; dg_g.state = DG_ST_OFF; dg_g.inited = 0; dg_g.pd = 0; dg_g.cw = 0; dg_g.x = 0; dg_g.nn = 0; dg_dec_stop(); dg_skim_off(); dg_owner_stop();
     if (dg_nnx) { mod_put("CWNN"); dg_nnx = 0; }       /* 20261219: the module goes with the decoder */
     pmx_put();
     dg_mod_wait = 0;
@@ -284,11 +301,12 @@ void dg_stop(void)
 
 void dg_fault(void)                     /* no library call: its state is undefined after a fault */
 {
+    if (dg_g.mode==DG_SSTV) {api_album_epoch++;api_album_status=0;}
     dg_g.faults++;
     dg_lf_fault();                                       /* (20261218) */
     aprs_rx_fault();
     dg_rds_fault();                                      /* (20261218v33) */
-    dg_g.inited = 0; dg_g.pd = 0; dg_g.cw = 0; dg_g.x = 0; dg_g.nn = 0; dg_in_poll = 0; dg_dec_stop(); dg_skim_off();
+    dg_g.inited = 0; dg_g.pd = 0; dg_g.cw = 0; dg_g.x = 0; dg_g.nn = 0; dg_in_poll = 0; dg_dec_stop(); dg_skim_off(); dg_owner_stop();
     dg_mod_wait = 0;
     if (dg_nnx) { mod_put("CWNN"); dg_nnx = 0; }       /* 20261219: (a fault inside the module itself: the manager drops it, this put is then void) */
     pmx_put();
@@ -369,7 +387,8 @@ void dg_status(struct dg_status *st)
 static void feed_audio(const int16_t *pcm, uint32_t n)
 {
     if (!n) return;
-    if (dg_g.x) x_feed_audio(dg_g.x, dg_g.mode, pcm, n);
+    if (dg_g.mode == DG_CW && dg_g.sub >= DG_CW_OWNER) dg_owner_feed(pcm, n);
+    else if (dg_g.x) x_feed_audio(dg_g.x, dg_g.mode, pcm, n);
     else if (dg_g.pd) digi_pdec_feed(dg_g.pd, pcm, n); else if (dg_g.nn) { dg_nnx->feed(dg_g.nn, pcm, n); dg_skim_feed(pcm, n); } else if (dg_g.cw) digi_cw_feed(dg_g.cw, pcm, n); else dg_dec_audio(pcm, n);
     if (dg_g.wf_on) digi_wf_feed(dg_g.wf, pcm, n);
 }
@@ -383,10 +402,12 @@ static void pump_set(const uint32_t *w, uint32_t nw)
         uint32_t used = digi_dfr_feed(&k->dfr, w + off, nw - off, k->iq, DG_PAIRS_MAX, &o);
         off += used;
         if (o.events & (DIGI_DFR_EV_RESTART | DIGI_DFR_EV_FORMAT)) {
+            dg_owner_gap();
             if (o.events & DIGI_DFR_EV_FORMAT) { digi_fe32_cfg_t fc = { 0.0f, 0.0f, 0, DIGI_AGC_AUTO, 0 }; digi_fe_init32(dg_g.fe, DIGI_IN_IQ32_12K, &fc); }
             dg_time_reset();
         } else if (o.lost) {
             uint32_t a = digi_dfr_lost_audio(&k->dfr, &o);
+            dg_owner_gap();
             dg_g.lost_pairs += o.lost;
             if (dg_g.pd) digi_pdec_drop(dg_g.pd, a);
         }
@@ -407,11 +428,13 @@ static void pump(void)
     if (r->magic != O705_IQ_MAGIC || r->set_words != O705_IQ_SET_WORDS) return;
     if (r->epoch != dg_g.epoch) {                         /* the stream (re)started: re-lock, time again */
         dg_g.epoch = r->epoch;
+        dg_owner_gap();
         digi_dfr_reset(&dg_g.w->dfr);
         dg_time_reset();
     }
     if (r->lost_sets != dg_g.ring_lost_seen) {            /* the ring overran (we were late): the arrival stamps of the sets
                                                           * still in it are not 50 ms apart - start the reference again */
+        dg_owner_gap();
         dg_g.ring_lost_seen = r->lost_sets;
         dg_time_reset();
     }
@@ -583,6 +606,7 @@ int dg_cw_info(char *o, int cap)
     struct cwnn_stat s;
     int snr;
     if (dg_g.mode != DG_CW) return dg_fmt(o, cap, "-");
+    if (dg_g.sub >= DG_CW_OWNER) return dg_fmt(o, cap, dg_g.sub == DG_CW_OWNER ? "CW decode" : "CW skimmer");
     if (!dg_g.nn) return dg_fmt(o, cap, dg_g.sub == DG_CW_CLASSIC ? "classic" : "neural (not running)");
     dg_nnx->stats(dg_g.nn, &s);
     if (!s.results) return dg_fmt(o, cap, "neural %u st", s.nst);

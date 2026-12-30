@@ -16,7 +16,7 @@
  * sync (its falling edge into 1200 Hz) pulls the line start towards it (a quarter of the error: clock differences of the
  * transmitter - slant - and the VIS timing error go away within a few lines). Pixels = the mean frequency over each pixel's time.
  * YCrCb modes: R = Y + 1.402 (Cr - 128), G = Y - 0.344 (Cb - 128) - 0.714 (Cr - 128), B = Y + 1.772 (Cb - 128).
- * A picture ends after its last line, at a new VIS, or when no sync came for 4 lines (the signal went away). Lines: "SSTV <mode>
+ * A picture ends after its last line, at a new VIS, or after missing 4 syncs (16 for Robot 36 to ride out a short fade). Lines: "SSTV <mode>
  * (VIS n)" at the start, "SSTV <mode> done, <rows> rows" at the end; freq = 1900 (the leader), aux = the VIS code. */
 #include <stdint.h>
 #include <string.h>
@@ -39,6 +39,25 @@ struct dgx_sstv_mode {
 };
 /* channels: RGB modes 0 = R, 1 = G, 2 = B; YCrCb modes 0 = Y (first row), 1 = R-Y, 2 = B-Y, 3 = Y (second row: PD) */
 static const struct dgx_sstv_mode modes[] = {
+    /* BI1BIF J140 30276c92 samples/sstv-basic-modes.h. The same scan
+       timings enter the existing 12 kHz IQ detector, without the SSI
+       worker, its fixed memory addresses or its 320 x 240 downsampling. */
+#define MARTIN(v,n,t) {v,n,320,128,1,0,8,0,{{K_SYNC,0,4.862f},{K_PORCH,0,.572f},{K_SCAN,1,t},{K_PORCH,0,.572f},{K_SCAN,2,t},{K_PORCH,0,.572f},{K_SCAN,0,t},{K_PORCH,0,.572f}}}
+#define PD(v,n,w,h,t) {v,n,w,h,2,1,6,0,{{K_SYNC,0,20},{K_PORCH,0,2.08f},{K_SCAN,0,t},{K_SCAN,1,t},{K_SCAN,2,t},{K_SCAN,3,t}}}
+#define BW(v,n,w,h,t) {v,n,w,h,1,0,2,0,{{K_SYNC,0,7},{K_SCAN,0,t}}}
+#define PAS(v,n,h,p,g,t) {v,n,640,h,1,0,8,0,{{K_SYNC,0,p},{K_PORCH,0,g},{K_SCAN,0,t},{K_PORCH,0,g},{K_SCAN,1,t},{K_PORCH,0,g},{K_SCAN,2,t},{K_PORCH,0,g}}}
+    MARTIN(36,"Martin M3",146.432f), MARTIN(32,"Martin M4",73.216f),
+    {55,"SC2-180",320,256,1,0,5,0,{{K_SYNC,0,5.523f},{K_PORCH,0,.5f},{K_SCAN,0,235},{K_SCAN,1,235},{K_SCAN,2,235}}},
+    PD(93,"PD50",320,256,91.520f), PD(98,"PD160",512,400,195.584f),
+    PD(97,"PD240",640,496,244.480f), PD(94,"PD290",800,616,228.800f),
+    BW(2,"BW 8",160,120,59.9f), BW(6,"BW 12",160,120,93), BW(10,"BW 24",320,240,93),
+    PAS(113,"Pasokon P3",496,5.208f,1.042f,133.333f),
+    PAS(114,"Pasokon P5",496,7.813f,1.563f,200),
+    PAS(115,"Pasokon P7",496,10.417f,2.083f,266.667f),
+#undef PAS
+#undef BW
+#undef PD
+#undef MARTIN
     { 44, "Martin M1", 320, 256, 1, 0, 8, 0.0f, { { K_SYNC, 0, 4.862f }, { K_PORCH, 0, 0.572f }, { K_SCAN, 1, 146.432f }, { K_PORCH, 0, 0.572f },
                                                   { K_SCAN, 2, 146.432f }, { K_PORCH, 0, 0.572f }, { K_SCAN, 0, 146.432f }, { K_PORCH, 0, 0.572f } } },
     { 40, "Martin M2", 320, 256, 1, 0, 8, 0.0f, { { K_SYNC, 0, 4.862f }, { K_PORCH, 0, 0.572f }, { K_SCAN, 1, 73.216f }, { K_PORCH, 0, 0.572f },
@@ -93,14 +112,15 @@ static void pic_end(dgx_sstv_t *d)
 static void line_out(dgx_sstv_t *d)
 {
     const struct dgx_sstv_mode *m = d->m;
-    uint8_t v[4][640], r[640], g[640], b[640];
+    uint8_t v[4][800], r[800], g[800], b[800];
     uint32_t c, x, W = m->w, y = d->line * m->rows_per_line;
     for (c = 0; c < 4u; c++) for (x = 0; x < W; x++) {
         uint16_t k = d->scnt[c][x];
         v[c][x] = k ? lum(d->sacc[c][x] / (float)k) : (uint8_t)(c && m->ycc ? 128 : 0);
         if (!k && c && m->ycc && x) v[c][x] = v[c][x - 1u];
     }
-    if (!m->ycc) { dgx_img_row(d->img, y, v[0], v[1], v[2], W); }
+    if (m->nseg == 2) { dgx_img_row(d->img, y, v[0], v[0], v[0], W); }
+    else if (!m->ycc) { dgx_img_row(d->img, y, v[0], v[1], v[2], W); }
     else {
         uint32_t rr;
         if (m->vis == 8) {                                   /* Robot 36: chroma alternates; channel 1 holds this line's */
@@ -195,7 +215,7 @@ static void pic_sample(dgx_sstv_t *d, float f)
             float e = d->sync_t - sa;
             d->line0 += (d->line < 4u ? 0.6 : 0.25) * e * FS / 1000.0;   /* (the first lines: the VIS timing error, larger) */
             d->nosync = 0;
-        } else if (++d->nosync >= 4u && d->line > 2u) { d->line++; pic_end(d); return; }   /* the signal went away */
+        } else if (++d->nosync >= (m->vis == 8 ? 16u : 4u) && d->line > 2u) { d->line++; pic_end(d); return; }   /* the signal went away */
         d->sync_t = d->sync_next > -1e8f ? d->sync_next : -1e9f;   /* (an edge seen early, at the end of this line) */
         d->sync_next = -1e9f;
         d->line0 += d->spl;

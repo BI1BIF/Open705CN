@@ -3,6 +3,7 @@
 # as the firmware's allow-list (the only images it loads). Source: out/fpga/ic705_fpga_047e888d.rbf, out/ifdsp/radio/O705RX24D.LDR (24B until v07)
 # (on the radio since DIAG08N, 2026-12-10: no ICOM code).
 OWN18.RBF      370173 047e888d 2aff5fbaf7f61c4fae07a8a5e61599c4 FPGA OWN18 (OWN17 + DCCLK1 1.152 MHz, A7 default a7553815; sets the ADC up itself)
+BI27RX.LDR     135340 f44ef99e 4f4031b7c06165b78b9ed9dad99c03f8 IF-DSP owner RX only, overlapping scope FFTs (v0.12 dsp_conv TX_ENABLE=0, 0x12/0x18 codec straps, rebuild tools/owner_rx_dsp.py)
 O705RX24D.LDR  104568 c56bcd3c d6994ac957ea6ebc575929a015e240c9 IF-DSP 24D (dsp_conv receive: bounded SPORT3 drain = no wide-span wedge, scope compute reverted; v08)
 OWN18T.RBF     385753 1b367ea5 93ded15407b5806b0e5c4e0a32ef03f5 FPGA OWN18T (v25 20261215v01: P_DAC_SH 21 = +12.04 dB DAC level, 630 m drive at the ICOM level; IC705_TX)
 O705RX23U.LDR  107944 12936d7e 51ef456d322f98c7c0f5694ce1677530 IF-DSP 23U (dsp_trxconv: 23S + a 7th-order elliptic SSB low pass after the limiter (2400 Hz default, 2100 / off by 7E 06 mm bb), a start-of-key mic blank (50 ms, then a 10 ms rise), SSB limiter target -4 dB of PEP, codec mic amp +18 dB (IC251 02 = 06); readbacks E000005D..5F; the M2 transmit pair, TX_BUILD=1; 23S until v19, 23Q until v18, 23O until v17, 23K until v15, 23J until v11)

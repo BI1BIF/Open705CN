@@ -44,7 +44,7 @@ void motion_poll(uint32_t t)
 int motion_action(int arg)
 {
     switch (arg) {
-    case 0: ui_go(ui_home); return 1;                               /* BACK: home (the screen is opened from the MENU) */
+    case 0: ui_action(A_BACK,0,0); return 1;
     case 1: cmd(O705_ACC_OP_ZERO); rad_say("level: this attitude is now zero"); break;
     case 2: cmd(O705_ACC_OP_CLEAR); rad_say("level: zero cleared"); break;
     case 3: motion_frozen = !motion_frozen; break;
@@ -58,27 +58,42 @@ static int sfix(char *o, int cap, int v, int dec)                   /* "+1.000" 
     int a = v < 0 ? -v : v, d = dec == 3 ? 1000 : 10;
     return dec == 3 ? snprintf_(o, cap, "%c%d.%03d", v < 0 ? '-' : '+', a / d, a % d) : snprintf_(o, cap, "%c%d.%d", v < 0 ? '-' : '+', a / d, a % d);
 }
-int motion_bind(int arg, char *o, int cap)
+static int motion_format(int arg, char *o, int cap, int zh)
 {
     char a[12], b[12], c[12];
     if (!running && ui_cur == SC_MOTION) refresh();
     switch (arg) {
     case 0:
-        if (M.state == O705_ACC_RUNNING) snprintf_(o, cap, "50 Hz +-2 g%s", (M.flags & O705_ACC_F_ZERO) ? "  zero set" : "");   /* (the chip's data rate; the samples taken: console `accel`) */
-        else snprintf_(o, cap, "%s", M.state == O705_ACC_STARTING ? "starting" : M.state == O705_ACC_FAILED ? "KX123 not answering" : "standby");
+        if (M.state == O705_ACC_RUNNING) snprintf_(o, cap, "50 Hz +-2 g%s", (M.flags & O705_ACC_F_ZERO) ? (zh ? "  已归零" : "  zero set") : "");   /* (the chip's data rate; the samples taken: console `accel`) */
+        else snprintf_(o, cap, "%s", M.state == O705_ACC_STARTING ? (zh ? "启动中" : "starting") : M.state == O705_ACC_FAILED ? (zh ? "KX123 无响应" : "KX123 not answering") : (zh ? "待机" : "standby"));
         return M.state == O705_ACC_FAILED;
-    case 1: sfix(a, sizeof a, M.pitch_d10, 1); snprintf_(o, cap, "Pitch %s", a); return 0;
-    case 2: sfix(a, sizeof a, M.roll_d10, 1); snprintf_(o, cap, "Roll %s", a); return 0;
+    case 1: sfix(a, sizeof a, M.pitch_d10, 1); snprintf_(o, cap, (zh ? "俯仰 %s" : "Pitch %s"), a); return 0;
+    case 2: sfix(a, sizeof a, M.roll_d10, 1); snprintf_(o, cap, (zh ? "横滚 %s" : "Roll %s"), a); return 0;
     case 3:
         if (M.state != O705_ACC_RUNNING) { snprintf_(o, cap, "-"); return 0; }
-        snprintf_(o, cap, "%s", (M.flags & O705_ACC_F_SHAKEN) ? "SHAKEN" : (M.flags & O705_ACC_F_MOVED) ? "MOVED" : "STILL");
+        snprintf_(o, cap, "%s", (M.flags & O705_ACC_F_SHAKEN) ? (zh ? "晃动" : "SHAKEN") : (M.flags & O705_ACC_F_MOVED) ? (zh ? "移动" : "MOVED") : (zh ? "静止" : "STILL"));
         return (M.flags & (O705_ACC_F_SHAKEN | O705_ACC_F_MOVED)) != 0;
-    case 4: snprintf_(o, cap, "tilt %d.%d deg  |g| %d.%03d g%s", M.tilt_d10 / 10, M.tilt_d10 % 10, M.g_mg / 1000, M.g_mg % 1000, (M.flags & O705_ACC_F_ZERO) ? "  (from zero)" : ""); return 0;
-    case 5: snprintf_(o, cap, "R right U up F front (radio axes); ZERO = fine offset"); return 0;   /* 20261222v94: the mapping, measured on the radio (rtcore/accel.c) */
+    case 4: snprintf_(o, cap, (zh ? "倾角 %d.%d 度  %d.%03d g%s" : "tilt %d.%d deg  |g| %d.%03d g%s"), M.tilt_d10 / 10, M.tilt_d10 % 10, M.g_mg / 1000, M.g_mg % 1000, (M.flags & O705_ACC_F_ZERO) ? (zh ? "  已归零" : "  (from zero)") : ""); return 0;
+    case 5: snprintf_(o, cap, (zh ? "R 右   U 上   F 前    归零微调" : "R right U up F front (radio axes); ZERO = fine offset")); return 0;   /* 20261222v94: the mapping, measured on the radio (rtcore/accel.c) */
     case 6: snprintf_(o, cap, "%s", motion_frozen ? "LIVE" : "FREEZE"); return motion_frozen;
     case 7: sfix(a, sizeof a, M.x_mg, 3); sfix(b, sizeof b, M.y_mg, 3); sfix(c, sizeof c, M.z_mg, 3); snprintf_(o, cap, "Right %s Up %s Front %s g", a, b, c); return 0;
     }
     o[0] = 0; return 0;
+}
+
+/* Diagnostics keep their ASCII protocol. Only built-in LCD labels use UTF-8. */
+int motion_bind(int arg, char *o, int cap)
+{
+    return motion_format(arg, o, cap, 0);
+}
+void motion_label(int arg, char *o, int cap)
+{
+    motion_format(arg, o, cap, bi_zh);
+    if (!arg && M.state==O705_ACC_RUNNING && (M.flags & O705_ACC_F_ZERO))
+        snprintf_(o,cap,"%s",bi_zh?"50Hz 2g 归零":"50Hz 2g zero");
+    if (!arg && M.state==O705_ACC_FAILED)
+        snprintf_(o,cap,"%s",bi_zh?"KX123 离线":"KX123 offline");
+    if (!bi_zh && arg == 5) snprintf_(o, cap, "R right   U up   F front   ZERO trim");
 }
 
 /* ---- drawing helpers: fixed point, no float. sine table Q14 for 0..90 degrees in 1-degree steps */
@@ -128,7 +143,7 @@ static void draw_level(struct uiw *w)
 {
     int cx = w->x + w->w / 2, cy = w->y + w->h / 2, R = (w->w < w->h ? w->w : w->h) / 2 - 4;
     int run = M.state == O705_ACC_RUNNING;
-    uint16_t sky = aa_mix(ui_pal[K_CYAN], ui_pal[K_BG], 5), gnd = aa_mix(ui_pal[K_ACCENT], ui_pal[K_BG], 5), line = ui_pal[K_DIM];
+    uint16_t sky = aa_mix(ui_pal[K_DIM], ui_pal[K_BG], 3), gnd = aa_mix(ui_pal[K_DIM], ui_pal[K_BG], 1), line = ui_pal[K_DIM];
     gfx_rect(w->x, w->y, w->w, w->h, ui_pal[K_BG]);
     aa_clip(w->x, w->y, w->x + w->w, w->y + w->h);
     ui_disc(cx * 16 + 8, cy * 16 + 8, R * 16, run ? sky : ui_pal[K_BARBG]);
@@ -161,7 +176,11 @@ static void draw_level(struct uiw *w)
         ui_ring(cx + bx, cy + by, 11, ui_pal[K_BG]);
     } else {
         uf_clip(w->x, w->y, w->x + w->w, w->y + w->h);
-        { const char *t = M.state == O705_ACC_FAILED ? "no accelerometer" : "starting ..."; uf_text(F_SMALL, cx - uf_width(F_SMALL, t) / 2, cy + 4, ui_pal[K_DIM], UF_BLEND, t); }
+        const char *t = M.state == O705_ACC_FAILED ? "no accelerometer" : "starting ...";
+        if (!ui_scr[ui_cur].sd) {
+            if (bi_zh) t = M.state == O705_ACC_FAILED ? "KX123 无响应" : "启动中";
+            bi_string(w->x,w->w,cy+6,bi_zh?13:11,ui_pal[K_DIM],1,t);
+        } else uf_text(F_SMALL, cx - uf_width(F_SMALL, t) / 2, cy + 4, ui_pal[K_DIM], UF_BLEND, t);
         uf_clip(0, 0, LCD_W, LCD_H);
     }
     aa_clip(0, 0, LCD_W, LCD_H);
@@ -209,7 +228,11 @@ static void draw_trace(struct uiw *w)
     }
     aa_clip(0, 0, LCD_W, LCD_H);
     uf_clip(w->x, w->y, w->x + w->w, w->y + w->h);
-    uf_text(F_SMALL, x0 + 3, y0 + ih - 3, ui_pal[K_DIM], UF_BLEND, motion_frozen ? "5 s, +-1 g lines   FROZEN" : "5 s, +-1 g lines");
+    if (!ui_scr[ui_cur].sd) {
+        const char *line = bi_zh ? (motion_frozen ? "5 秒   +/-1 g   冻结" : "5 秒   +/-1 g")
+                                 : (motion_frozen ? "5 s   +/-1 g   FROZEN" : "5 s   +/-1 g");
+        bi_string(x0+3,iw-6,y0+ih-3,bi_zh?13:11,ui_pal[K_DIM],0,line);
+    } else uf_text(F_SMALL, x0 + 3, y0 + ih - 3, ui_pal[K_DIM], UF_BLEND, motion_frozen ? "5 s, +-1 g lines   FROZEN" : "5 s, +-1 g lines");
     uf_clip(0, 0, LCD_W, LCD_H);
 }
 void motion_widget(struct uiw *w, int full)

@@ -4,17 +4,17 @@
 # header label of DIGI in those modes; the label here = back to the line list. A finished picture is saved to \OPEN705\IMG\ (the
 # message line says so). CLR = the picture forgotten (not while one is being received).
 # 20261219 (UI consistency, docs/UI_CONSISTENCY.md): the DIGI header (x 8 .. 472, UTC dim, rule at y 22), the picture y 23..205,
-# the message line 11 px accent, the key row y 226..270 as DIGI
+# the message line 11 px accent, the key row y 238..269 as DIGI
 screen DGIMG
-label  dgm    8   0  56 22 bind=dg.mode fg=accent on=dg.mode tap=dg.mode:1 hold=dg.mode:2 font=small
-label  frq    66  0  120 22 bind=dg.freq tap=dg.band hold=dg.band:-1 font=small
-label  inf    188 0  166 22 bind=dg.info on=dg.info fg=dim font=small
-label  utc    356 0  116 22 bind=dg.utc fg=dim align=r tap=dg.time font=small
+label  dgm    8   0  136 22 bind=dg.mode fg=accent on=dg.mode tap=dg.mode:1 hold=dg.mode:2 font=small
+label  frq    146 0  130 22 bind=dg.freq tap=dg.band hold=dg.band:-1 font=small
+label  inf    278 0  84 22 bind=dg.info on=dg.info fg=dim font=small
+label  utc    364 0  108 22 bind=dg.utc fg=dim align=r tap=dg.time font=small
 sep    s1     0   22 480 1
 deco   pic    0   23 480 183 rows=300
-label  msg    8   206 464 16 bind=msg fg=accent font=small
-key    k1     8   226 88 44 text=BACK tap=back
-key    k2     102 226 88 44 text= bind=dg.mode tap=dg.mode hold=dg.mode:3
-key    k3     196 226 88 44 text=BAND tap=dg.band hold=dg.band:-1
-key    k4     290 226 88 44 text=CLR tap=dg.clr
-key    k5     384 226 88 44 text=TIME tap=dg.time
+label  msg    8   206 464 17 bind=msg fg=accent font=small
+key    k1     8   238 88 32 text=BACK tap=back
+key    k2     102 238 88 32 text= bind=dg.mode tap=dg.mode hold=dg.mode:3
+key    k3     196 238 88 32 text=BAND tap=dg.band hold=dg.band:-1
+key    k4     290 238 88 32 text=CLR tap=dg.clr
+key    k5     384 238 88 32 text=TIME tap=dg.time

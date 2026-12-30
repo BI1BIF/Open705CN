@@ -32,6 +32,9 @@ void fault_c(struct regs *r, int kind)
  * not the 1 kHz IRQ) is theirs alone: the library state is forgotten (dg_fault: re-initialised 0.5 s later) and the main loop goes on
  * from dg_poll's caller. Any other fault keeps the rule above (safe state, record, reset). Counted in dg_faults, logged. */
 #include "dg.h"
+#if BI_OWNER_BENCH
+#include "owner_voice.h"
+#endif
 int  svc_setjmp(uint32_t *jb);
 void svc_longjmp(uint32_t *jb, int v);
 static uint32_t dg_jb[12];
@@ -40,6 +43,11 @@ void dg_poll_guarded(void)
 {
     if (svc_setjmp(dg_jb)) { dg_in_poll = 0; return; }             /* (back from a decoder fault) */
     dg_poll();
+#if BI_OWNER_BENCH
+    dg_in_poll=1;
+    ov_poll();
+    dg_in_poll=0;
+#endif
 }
 int fault_dg_recover(struct regs *r, int kind)
 {
@@ -48,6 +56,9 @@ int fault_dg_recover(struct regs *r, int kind)
     dg_in_poll = 0;
     log_printf("FAULT in the decoders (dg_poll): %s pc=%08x addr=%08x - decoder state dropped, main loop continues (%u)", exc_name(kind), r->pc,
                kind == EXC_DABT ? read_dfar() : kind == EXC_PABT ? read_ifar() : 0u, dg_faults);
+#if BI_OWNER_BENCH
+    ov_fault();
+#endif
     dg_fault();
     svc_longjmp(dg_jb, 1);
     return 1;                                                       /* (not reached) */

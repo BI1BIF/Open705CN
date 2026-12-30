@@ -73,7 +73,8 @@ static void table_fill(void)
     for (uint32_t p = 0; p < 256u; p++) {                           /* 20261220v17: the MiB 0x205 - the UI's .fastbss / .fastfb (link.ld) write-back,
                                                                      * the rings (and their DMA buffers), the TX / RX audio and the rest strongly ordered */
         uint32_t a = 0x20500000u + (p << 12);
-        int fast = (a >= ((uint32_t)__fastbss_start & ~0xFFFu) && a < (uint32_t)__fastbss_end) || (a >= ((uint32_t)__fastfb_start & ~0xFFFu) && a < (uint32_t)__fastfb_end);
+        /* Reserved for ATV, CPU only. Enforced by link.ld. */
+        int fast = (a >= 0x2053c000u && a < 0x20560000u) || (a >= ((uint32_t)__fastbss_start & ~0xFFFu) && a < (uint32_t)__fastbss_end) || (a >= ((uint32_t)__fastfb_start & ~0xFFFu) && a < (uint32_t)__fastfb_end);
         mmu_l2_205[p] = a | (fast ? PG_WB : PG_SO);
     }
     mmu_tt[0x205u] = (uint32_t)mmu_l2_205 | 0x1u;
@@ -87,7 +88,7 @@ static void table_fill(void)
 void mmu_after_confirm(void)
 {
     uint32_t cpsr, v, c0;
-    if (!MMU_ENABLE || mmu_enabled || !boot_confirmed()) return;
+    if (!MMU_ENABLE || mmu_enabled || !boot_services_ready()) return;
     mmu_enabled = 1;
     c0 = ccnt_read();
     table_fill();

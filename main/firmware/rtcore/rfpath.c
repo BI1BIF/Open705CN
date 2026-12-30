@@ -77,6 +77,8 @@ static uint8_t last_lpf, last_hfvu, last_known;
 static char perr[80];
 
 const char *rfp_error(void) { return perr; }
+static uint32_t rails_epoch;
+uint32_t rfp_epoch(void) { return st.on ? rails_epoch : 0; }
 int rfp_active(void) { return st.on; }
 
 static void fail(const char *what)
@@ -308,6 +310,7 @@ static int up(void)
         drop(); rails_put();
         return -1;
     }
+    if (++rails_epoch==0) ++rails_epoch; /* RESL was low. Old DAC shadows are invalid. */
     st.on = 1; st.lpf = 0; st.hfvu = 0;                         /* every relay reset: no low-pass filter, HF_VU on the V/UHF side */
     last_lpf = 0; last_hfvu = 0; last_known = 1;
     memset(st.rf, 0, 5); st.pa0 = 0;
@@ -570,3 +573,93 @@ int rfp_resume(void)
     rfb_close();
     return 0;
 }
+
+/* Appended to rfpath.c. No register reads. No calibration I/O until st.dac_set. */
+#if O705_RX_BENCH
+void rfp_uhf_report(char *out,int cap)
+{
+    if (!st.on || st.lent || !st.dac_set || st.row!=ROW_U) {
+        snprintf_(out,cap,"CAL705 unavailable"); return;
+    }
+    /* rx_dac_vals() already populated the calibration cache. */
+    const uint8_t *c=cal_get()+0x184;
+    snprintf_(out,cap,"CAL705/1 src=%s hz=%u filter=%u nodes=%u,%u,%u,%u,%u,%u cache=%u,%u",
+              cal_from_eeprom()?"EEP":"ROM", rx_tuned_hz(),st.hz,
+              (unsigned)c[0],(unsigned)c[1],(unsigned)c[2],(unsigned)c[3],
+              (unsigned)c[4],(unsigned)c[5],(unsigned)st.dac[0],(unsigned)st.dac[1]);
+}
+#endif
+
+/* Appended only to the optional bench build. No frequency or calibration edits. */
+#if O705_RX_BENCH
+extern int iqw_uhf_ok(void), rx_uhf_ok(void), tx_sub_txbit(void);
+extern volatile unsigned usb_test_disconnects;
+extern void rx_uhf_fail(void);
+static struct {
+    uint32_t hz,epoch,link,start;
+    unsigned index,changed;
+} uhf_test;
+
+static int uhf_ready(uint32_t hz)
+{
+    return (hz==473000000u || hz==475000000u || hz==478000000u) &&
+        st.on && !st.lent && st.dac_set && st.row==ROW_U && st.hz==470000000u &&
+        !st.pre && !st.att && !ovr.on && !tx_enabled() && !tx_rx_busy() &&
+        !tx_sub_txbit() && iqw_uhf_ok() && rx_uhf_ok() && cal_from_eeprom();
+}
+
+/* Main loop and BEFORE changing a dial. Refuse to write while lent, even
+ * in a fault. A power reset or a new selection invalidates the old lease. */
+int rfp_uhf_poll(int cancel)
+{
+    if (!uhf_test.hz) return 1;
+    if (!st.on || uhf_test.epoch!=rfp_epoch()) { uhf_test.hz=0; return 1; }
+    if (st.lent || tx_rx_busy() || tx_sub_txbit()) return 0;
+    if (!cancel && uhf_test.link==usb_test_disconnects &&
+        (uint32_t)(ms_now()-uhf_test.start)<1200u &&
+        uhf_test.hz==rx_tuned_hz() && uhf_ready(uhf_test.hz) &&
+        st.dac[uhf_test.index]==uhf_test.changed) return 1;
+    uhf_test.hz=0;
+    if (rfp_dac_refresh()!=RFP_T_SAME) { rx_uhf_fail(); return 0; }
+    return 1;
+}
+
+void rfp_uhf_command(const char *arg,char *out,int cap)
+{
+    if (!strcmp(arg,"reset")) {
+        int ok=rfp_uhf_poll(1);
+        snprintf_(out,cap,"TRIM705 %s",ok?"idle":"fault"); return;
+    }
+    uint32_t hz=rx_tuned_hz();
+    if (uhf_test.hz || !uhf_ready(hz) || (arg[0]!='3' && arg[0]!='4') ||
+        arg[1]!=' ' || (arg[2]!='+' && arg[2]!='-') ||
+        (arg[3]!='2' && arg[3]!='4' && arg[3]!='6' && arg[3]!='8') || arg[4]) {
+        snprintf_(out,cap,"TRIM705 denied"); return;
+    }
+    const uint8_t *c=cal_get()+0x184;
+    uint8_t base[3];
+    rx_dac_vals(st.hz,base);
+    for (unsigned i=0;i<2;i++) {
+        if (!c[i] || c[i]>=c[2+i] || c[2+i]>=c[4+i] ||
+            c[4+i]==255 || base[i]<c[4+i] || st.dac[i]!=base[i]) {
+            snprintf_(out,cap,"TRIM705 calibration"); return;
+        }
+    }
+    unsigned index=(unsigned)(arg[0]-'3');
+    int value=(int)base[index]+(arg[2]=='-'?-1:1)*(arg[3]-'0');
+    if (value<1 || value>254) { snprintf_(out,cap,"TRIM705 limit"); return; }
+    if (up()) { rx_uhf_fail(); snprintf_(out,cap,"TRIM705 fault"); return; }
+    uhf_test.link=usb_test_disconnects;
+    uhf_test.start=ms_now();
+    if (dac131(DA_VUT1V+index,(unsigned)value)!=RFB_OK) {
+        fail("UHF receive trim"); drop(); st.on=0; rails_put(); rx_uhf_fail();
+        snprintf_(out,cap,"TRIM705 fault"); return;
+    }
+    rfb_close();
+    st.dac[index]=(uint8_t)value;
+    uhf_test.index=index; uhf_test.changed=(unsigned)value; uhf_test.hz=hz; uhf_test.epoch=rfp_epoch();
+    if (!rfp_uhf_poll(0) || !uhf_test.hz) { snprintf_(out,cap,"TRIM705 cancelled"); return; }
+    snprintf_(out,cap,"TRIM705/1 hz=%u ch=%u base=%u now=%u ms=1200",
+              hz,3u+index,(unsigned)base[index],(unsigned)value);
+}
+#endif

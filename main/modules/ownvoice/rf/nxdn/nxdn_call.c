@@ -1,0 +1,166 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 The RadioFoundry Authors
+// A conventional NXDN voice call (nxdn.h): on receive, the frames of nxdn_rx.c become a call with its fields and its
+// voice frames in order; on transmit, the frames are built and released symbol by symbol. Section numbers are NXDN
+// TS 1-B's (Basic Operation) where the text says so, else TS 1-A's.
+
+#include "nxdn.h"
+#include <string.h>
+
+static uint8_t bit_get(const uint8_t *p, uint16_t i)
+{
+	return (uint8_t)((p[i >> 3] >> (7 - (i & 7))) & 1);
+}
+
+static void bit_put(uint8_t *p, uint16_t i, uint8_t b)
+{
+	uint8_t m = (uint8_t)(0x80u >> (i & 7));
+
+	p[i >> 3] = (uint8_t)(b ? (p[i >> 3] | m) : (p[i >> 3] & ~m));
+}
+
+// ── Transmit (TS 1-B 4.1.3, figure 4.1-7) ──
+enum { TX_PRE, TX_HEAD, TX_SF, TX_END, TX_DONE };
+
+// A FACCH1 frame of a superframe at 9600 bit/s: the second and fourth (TS 1-B 4.1.2.1)
+static bool facch_frame(const nxdn_call_tx_t *t)
+{
+	return t->rate9600 && (t->sf_frame & 1);
+}
+
+// The SACCH: SR, then 18 bits of msg from bit `from` (an IDLE message: from = 0 of a one-octet IDLE)
+static void sacch(nxdn_call_tx_t *t, uint8_t part, const uint8_t *msg, uint16_t from)
+{
+	uint8_t in[NXDN_SACCH_BYTES] = { NXDN_SR(part, t->ran), 0, 0, 0 };
+
+	for (uint8_t i = 0; i < 18; i++)
+		bit_put(in, (uint16_t)(8 + i), bit_get(msg, (uint16_t)(from + i)));
+	nxdn_sacch_put(t->frame, in);
+}
+
+static void tx_frame(nxdn_call_tx_t *t, uint8_t state)
+{
+	static const uint8_t idle[3] = { NXDN_MSG_IDLE, 0, 0 };
+
+	t->state = state;
+	t->sent = 0;
+	t->nvoice = 0;
+	switch (state) {
+	case TX_PRE:
+		memcpy(t->frame, nxdn_preamble, sizeof nxdn_preamble);
+		t->nsyms = t->ready = NXDN_PREAMBLE_SYMS;
+		break;
+	case TX_HEAD:
+	case TX_END:
+		// Non-superframe: SACCH IDLE alone (structure 4/4), the message twice in FACCH1
+		nxdn_frame_begin(t->frame, NXDN_LICH(NXDN_RF_RDCH, NXDN_USC_SACCH_NS, NXDN_STEAL_BOTH, t->dir));
+		sacch(t, 3, idle, 0);
+		nxdn_facch1_put(t->frame, 0, state == TX_HEAD ? t->msg : t->rel);
+		nxdn_facch1_put(t->frame, 1, state == TX_HEAD ? t->msg : t->rel);
+		t->nsyms = t->ready = NXDN_FRAME_SYMS;
+		break;
+	case TX_SF:
+		// SACCH part k of the VCALL (structure 1/4 .. 4/4)
+		t->nsyms = NXDN_FRAME_SYMS;
+		if (facch_frame(t)) {
+			// (what a FACCH1 frame carries in a call is open: the VCALL again, nxdn.md 9)
+			nxdn_frame_begin(t->frame, NXDN_LICH(NXDN_RF_RDCH, NXDN_USC_SACCH_SF, NXDN_STEAL_BOTH, t->dir));
+			sacch(t, t->sf_frame, t->msg, (uint16_t)(18 * t->sf_frame));
+			nxdn_facch1_put(t->frame, 0, t->msg);
+			nxdn_facch1_put(t->frame, 1, t->msg);
+			t->ready = NXDN_FRAME_SYMS;
+		} else {
+			// Nothing of a voice frame goes out before its first VCH: an end that comes first sends the release
+			// frame right after the frame before
+			nxdn_frame_begin(t->frame, NXDN_LICH(NXDN_RF_RDCH, NXDN_USC_SACCH_SF, NXDN_STEAL_NONE, t->dir));
+			sacch(t, t->sf_frame, t->msg, (uint16_t)(18 * t->sf_frame));
+			t->ready = 0;
+		}
+		break;
+	default:
+		t->nsyms = t->ready = 0;
+		break;
+	}
+}
+
+void nxdn_call_tx_begin(nxdn_call_tx_t *t, const nxdn_vcall_t *v, uint8_t ran, uint8_t dir, bool rate9600)
+{
+	nxdn_vcall_t rel = *v;
+
+	memset(t, 0, sizeof *t);
+	t->ran = ran;
+	t->dir = dir;
+	t->rate9600 = rate9600;
+	nxdn_vcall_build(v, t->msg, sizeof t->msg);
+	rel.msg = NXDN_MSG_TX_REL;
+	nxdn_vcall_build(&rel, t->rel, sizeof t->rel);
+	tx_frame(t, TX_PRE);
+}
+
+uint16_t nxdn_call_tx_ready(const nxdn_call_tx_t *t, uint16_t *first)
+{
+	*first = t->sent;
+	return (uint16_t)(t->ready - t->sent);
+}
+
+const uint8_t *nxdn_call_tx_syms(const nxdn_call_tx_t *t)
+{
+	return t->frame;
+}
+
+void nxdn_call_tx_sent(nxdn_call_tx_t *t, uint16_t n)
+{
+	t->sent = (uint16_t)(t->sent + n);
+	if (t->sent < t->nsyms || t->state == TX_DONE)
+		return;
+	switch (t->state) {
+	case TX_PRE:
+		tx_frame(t, TX_HEAD);
+		break;
+	case TX_HEAD:
+		t->sf_frame = 0;
+		tx_frame(t, t->ending ? TX_END : TX_SF);
+		break;
+	case TX_SF:
+		// A release may follow any frame of a superframe (TS 1-B 4.1.3)
+		t->sf_frame = (uint8_t)((t->sf_frame + 1) & 3);
+		tx_frame(t, t->ending ? TX_END : TX_SF);
+		break;
+	default:
+		tx_frame(t, TX_DONE);
+		break;
+	}
+}
+
+bool nxdn_call_tx_wants_voice(const nxdn_call_tx_t *t)
+{
+	return t->state == TX_SF && !facch_frame(t) && t->nvoice < NXDN_VOICE_FRAMES;
+}
+
+bool nxdn_call_tx_voice(nxdn_call_tx_t *t, const uint8_t ehr[NXDN_EHR_BYTES])
+{
+	if (!nxdn_call_tx_wants_voice(t))
+		return false;
+
+	nxdn_vch_put(t->frame, t->nvoice, ehr);
+	t->nvoice++;
+	t->ready = NXDN_VCH_SYM(t->nvoice);
+	return true;
+}
+
+void nxdn_call_tx_end(nxdn_call_tx_t *t, const uint8_t silence[NXDN_EHR_BYTES])
+{
+	t->ending = true;
+	// A superframe frame with nothing on air yet is not sent at all
+	if (t->state == TX_SF && t->sent == 0 && (facch_frame(t) || t->nvoice == 0)) {
+		tx_frame(t, TX_END);
+		return;
+	}
+	while (nxdn_call_tx_voice(t, silence))
+		;
+}
+
+bool nxdn_call_tx_done(const nxdn_call_tx_t *t)
+{
+	return t->state == TX_DONE;
+}

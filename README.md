@@ -1,104 +1,47 @@
-# open705 — open firmware for the ICOM IC-705
+# Open705CN
 
-**open705** is independent, open-source firmware for the ICOM IC-705. It replaces every programmable part of the
-radio with its own code: the bootloader and main firmware (main CPU), the sub-CPU firmware, the FPGA design and the
-IF-DSP program. It contains **no ICOM code**.
+**IC-705 中英文实验固件 · 源码与接收研究**  
+[研究笔记与离线测试](docs/cn/RESEARCH.md) · [界面源码](main/firmware/app/) · [ATV 研究](research/atv/) · [上游 SQ6EMM/open705](https://github.com/sq6emm/open705)
 
-> **Experimental.** open705 runs on real radios, but it is young. Read the risks in
-> [`docs/TESTER_README.txt`](docs/TESTER_README.txt) before installing. You can always go back to ICOM's firmware.
+| 中文主屏 · 山景背景与频谱 | English · 暖光指针表 |
+| :---: | :---: |
+| ![中文主屏与暗色山景](docs/cn/screens/mountains.png) | ![English home screen with an analogue meter](docs/cn/screens/meter.png) |
 
-## What it does
+Open705CN 由 **BI1BIF** 基于 **SQ6EMM** 的开源项目开发。我们在 IC-705 的 480 × 272 屏幕上重新安排频率、仪表和操作入口，同时研究数字语音、频谱刷新、模拟电视图声同收与双系统启动。
 
-- **Receive and transmit** SSB, CW (keyer, break-in), AM, FM and data modes on all bands.
-- **Digital decoders on board:** FT8, FT4, WSPR, JT4, Q65, PI4, CW, RTTY, NAVTEX, ACARS, PSK, SSTV and weather fax.
-  FreeDV is in progress.
-- **APRS and D-PRS** with an offline OpenStreetMap map on the SD card ([`docs/APRS.md`](docs/APRS.md)).
-- **PMR446** screen with CTCSS / DCS ([`docs/PMR.md`](docs/PMR.md)); FM tones for repeaters.
-- **Connectivity:** WLAN (CI-V for hamlib / WSJT-X, API, console), USB, Bluetooth; spot reporting to PSKReporter and WSPRnet.
-- **Clock** from GPS, NTP, DCF77 or e-CzasPL.
-- **Auto power off** (MENU > System, off / 30 / 60 / 90 / 120 min) and **Backlight timer** (MENU > Display, off / 15 s .. 5 min); both off by default.
-- **Settings** live in MENU and are stored in the radio's EEPROM; the operating state is kept about 2 s after a change.
-  ICOM's calibration data is never written.
+> [!WARNING]
+> **实验阶段，只公开研究和代码。** 本仓库不提供完整刷机包、OTA 更新或可直接安装的 Release。**不保证接收或发射性能**，包括灵敏度、频率准确度、功率、杂散、频谱纯度和保护动作。请先阅读[风险说明](#风险说明)。
 
-Transmit limits:
-- **Fixed (hardware):** no transmit at 37.000-49.999 MHz (the drive filters notch the IF) or 200-390 MHz;
-  60-69.99 MHz power is capped for the PA's safety.
-- **Off by default, switch on in MENU:** the aviation band 108-137 MHz (MENU > Receiver > Airband TX) and PMR446
-  (MENU > Receiver > PMR446 TX; then capped at 0.5 W, with a warning that it is not legal with this radio in the EU).
-- Everywhere else the radio transmits; outside the amateur bands of the selected band plan (default IARU Region 1; Japan on a radio installed from the JA packages) it only warns.
+Experimental bilingual firmware research for the Icom IC-705, forked from [sq6emm/open705](https://github.com/sq6emm/open705). **Source only. No firmware downloads. No warranty or assurance of RX/TX performance.** The screenshots below include simulated signals. This is an independent project.
 
-### Band plans (transmit warnings)
+## 界面一览
 
-MENU > Receiver > **Band plan** chooses which amateur bands the out-of-band warning uses (the colour of the main
-frequency and the warning at key-up): **IARU R1** (Europe, Africa; default), **IARU R2** (Americas), **IARU R3**
-(Asia, Pacific) or **Japan** (the default on a radio installed from the JA packages: the firmware recognises the Japanese-keyed
-bootloader; a band plan chosen in MENU always wins). It is a warning only, nothing is blocked, and the fixed limits and the MENU unlocks above do not depend on it.
-Edges in MHz, as the firmware uses them (sources, national differences and the exact rules: [`docs/BANDPLANS.md`](docs/BANDPLANS.md)):
+图片来自 beta v1.11.48 至 v1.11.53 的机内界面台架，均保留 480 × 272 原始像素。点图可看原图。信号、呼号、传播提示及彩条含模拟输入，不能据此判断实机指标。
 
-<!-- bandplans:begin (checked against main/firmware/api/o705api.h by the test fw-state `readme_bandplans`) -->
-| Band | R1 (default) | R2 | R3 | Japan |
-|---|---|---|---|---|
-| 630 m | 0.472-0.479 | 0.472-0.479 | 0.472-0.479 | 0.472-0.479 |
-| 160 m | 1.810-2.000 | 1.800-2.000 | 1.800-2.000 | 1.800-1.875, 1.9075-1.9125 |
-| 80 m | 3.500-3.800 | 3.500-4.000 | 3.500-3.900 | 3.500-3.580, 3.599-3.612, 3.662-3.687, 3.702-3.716, 3.745-3.770, 3.791-3.805 |
-| 60 m | 5.3515-5.3665 | 5.3515-5.3665 | 5.3515-5.3665 | - |
-| 40 m | 7.000-7.200 | 7.000-7.300 | 7.000-7.200 | 7.000-7.200 |
-| 30 m | 10.100-10.150 | 10.100-10.150 | 10.100-10.150 | 10.100-10.150 |
-| 20 m | 14.000-14.350 | 14.000-14.350 | 14.000-14.350 | 14.000-14.350 |
-| 17 m | 18.068-18.168 | 18.068-18.168 | 18.068-18.168 | 18.068-18.168 |
-| 15 m | 21.000-21.450 | 21.000-21.450 | 21.000-21.450 | 21.000-21.450 |
-| 12 m | 24.890-24.990 | 24.890-24.990 | 24.890-24.990 | 24.890-24.990 |
-| 10 m | 28.000-29.700 | 28.000-29.700 | 28.000-29.700 | 28.000-29.700 |
-| 6 m | 50.000-52.000 | 50.000-54.000 | 50.000-54.000 | 50.000-54.000 |
-| 4 m | 70.000-70.300 | - | - | - |
-| 2 m | 144.000-146.000 | 144.000-148.000 | 144.000-148.000 | 144.000-146.000 |
-| 70 cm | 430.000-440.000 | 420.000-450.000 | 430.000-440.000 | 430.000-440.000 |
-<!-- bandplans:end -->
+| FUNCTION · 常用功能 | 模式 · 数字语音直达 |
+| :---: | :---: |
+| ![图标与中英文标签组成的快捷键](docs/cn/screens/function.png) | ![模拟和数字模式选择](docs/cn/screens/mode.png) |
+| **波段选择 · 传播提示** | **滤波器 · 通带示意** |
+| ![按波段选择常用频率](docs/cn/screens/bands.png) | ![FM 滤波器选项与通带曲线](docs/cn/screens/filters.png) |
+| **短波 · 常用模式分布** | **DMR · 通话信息与频谱** |
+| ![40 米波段和 FT8 频点](docs/cn/screens/hf.png) | ![DMR ID、通话组与频谱](docs/cn/screens/dmr.png) |
+| **ATV · PAL 彩条回放** | **ATV · 图像与伴音设置** |
+| ![模拟电视彩条与接收侧栏](docs/cn/screens/pal.png) | ![ATV picture and sound settings](docs/cn/screens/av-menu.png) |
 
-National allocations can be wider than these edges (for example 6 m up to 54 MHz or 4 m up to 70.5 MHz in some R1
-countries); the radio then warns although your licence allows it. The warning is only a warning. 2200 m is not in any table.
+## 从哪里开始
 
-## Installing
+- **默认分支 `cn`** 源自 [open705 v0.12](https://github.com/sq6emm/open705/tree/30599e056d0e8dd3b6aeb00895af7cebaf924d87)，首次公开整理以日版 J140 的 beta v1.11.53 为研究基线。这里的版本号用于追溯实验，不表示公开发布。
+- **`main`** 保留建立 Fork 时的上游代码。两个分支的版本、模块、引导和安装方式不可混用。[上游原文](UPSTREAM.md)仅作历史参考。
+- **本地复现** 可从[离线测试](docs/cn/RESEARCH.md#离线测试)开始。仓库没有配套整机镜像、签名材料或完整资源包，无法直接复刻测试机上的整包。
+- 欢迎在 [Issues](https://github.com/BI1BIF/Open705CN/issues) 提交复现步骤。请写明分支与提交、机型地区、模式和频谱跨度，遮挡位置、设备序列号和网络凭据。
 
-Download the latest [release](../../releases) and follow its notes.
+## 风险说明
 
-- **From stock ICOM firmware 1.40 / 1.41:** copy the content of the release's `sdcard/` folder to the card
-  (Japanese radio: `sdcard_JA/`), then run ICOM's *SD Card > Firmware Update* with `OPEN705_<version>_EU`.
-- **Already on open705:** copy `OPEN705_<version>_UPD.dat` to the card root as `recovery.dat` and choose bootloader menu item 2.
-- **Back to ICOM:** put ICOM's `705E141.dat` on the card as `recovery.dat` and choose bootloader menu item 3 "Restore ICOM".
+1. 自行构建或写入实验固件可能造成无法启动、配置或校准数据丢失、设备损坏。请保留原始备份与可行的恢复手段。
+2. 不能依赖实验代码中的禁发、限功率、驻波或温度保护。接收实验请保持禁发。发射测试须具备相应资格、符合当地频率与功率规定，并使用合适的假负载、衰减和测量保护。
+3. 请勿将本项目用于应急通信或安全关键用途。使用者自行评估并承担实验风险。软件按现状提供，担保与责任限制见 [LICENSE](LICENSE)。
+4. 本项目独立维护，与 Icom 无隶属关系。中文分支的修改与维护由本项目负责，不代表上游作者或设备厂商。
 
-Step by step: [`docs/INSTALL_FROM_ICOM.md`](docs/INSTALL_FROM_ICOM.md).
+## 致谢与许可
 
-## Building
-
-Everything builds in Docker; no ICOM file is needed.
-
-```sh
-ci/build.sh release      # the release in release.conf, checked byte for byte against the recorded SHA-256
-ci/build.sh nightly      # today's sources
-scripts/build_fw.sh      # product firmware only -> out/fw/OPEN705_<version>.FWM
-scripts/test_all.sh      # every emulator test suite
-```
-
-Release builds are reproducible. Pushing a tag `vX.Y` builds the release defined in `release.conf` and publishes it
-with the notes in `docs/releases/<tag>.md`; the steps are in the header of `release.conf`.
-
-## Repository
-
-| Path | Content |
-|---|---|
-| `main/` | main CPU: bootloader, product firmware, diagnostics, installer, decoders |
-| `sub/` | sub-CPU firmware |
-| `fpga/` | FPGA design |
-| `dsp/` | IF-DSP program |
-| `emu/` | emulator and test suites |
-| `tools/`, `scripts/`, `ci/` | packaging, build and test scripts |
-| `docs/` | design documents; [`STATUS.md`](docs/STATUS.md) is the history |
-
-## Legal
-
-GNU General Public License v3.0 or later ([`LICENSE`](LICENSE)); third-party parts in [`NOTICE`](NOTICE).
-open705 uses facts found by reverse engineering (data tables, register sequences, timings, file formats), never ICOM
-code. ICOM and IC-705 are trademarks of Icom Incorporated; this project is not affiliated with or endorsed by Icom.
-
-73 de SQ6EMM
+感谢 [Dawid · SQ6EMM](https://github.com/sq6emm) 和 open705 贡献者。Open705CN 的项目代码沿用 **GPL-3.0-or-later**。第三方组件、图标和数据按各自许可使用，详见 [NOTICE](NOTICE) 和[数字语音组件来源](main/modules/ownvoice/PROVENANCE.md)。

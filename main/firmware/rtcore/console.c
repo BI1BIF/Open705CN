@@ -12,10 +12,15 @@
  *                          receiver off and the reset into the bootloader (= REBOOT_BL)
  *   reboot                 receiver off, reset
  *   help
+ * Private BI_USB_ONESHOT additionally supports a locally consented one-shot on USB only.
  * Every command ends with "=DONE" and the prompt "fw> ". Writes nothing to hardware beyond the application's own reach: no
- * EEPROM, no raw word, no transmit; the one file it writes is CMD.TXT (bootmenu). Output that does not fit the transmit queue
+ * EEPROM, no raw word, no general PTT; the one file it writes is CMD.TXT (bootmenu). Output that does not fit the transmit queue
  * waits for the host (bounded), with the watchdog fed. */
+#include "atv.h"
 #include "rt.h"
+#if BI_USB_ONESHOT
+#include "owner_voice.h"
+#endif
 #include "tx.h"
 #include "fatfs/ff.h"
 #include "dg.h"                             /* (M3: `digi ...`) */
@@ -91,7 +96,16 @@ static void c_status(void)
     { extern int rx_pll_describe(char *o, int cap); char f[200]; rx_pll_describe(f, sizeof f); say("pll: %s", f); }   /* 20261221: lock waits / relocks since boot */
     { char sc[240]; rx_scope_describe(sc, sizeof sc); say("scope: %s", sc); }
     say("panel: knobs %s (dialdiv %d), key requests %u, events keys %u knobs %u touch %u", input_knobs_open ? "open" : "closed (PWRS off)", input_dialdiv, input_key_reqs, input_ev_keys, input_ev_knobs, input_ev_touch);
+#if O705_RX_BENCH
+    { extern int rx_bench_fresh(void); extern unsigned rx_bench_lock(void); uint32_t h=rx_tuned_hz();
+      say("RXWIDE/1 hz=%u plan=%u filter=%u dial=1..999999999 nominal=%u fresh=%u lock=%u",
+          h,(unsigned)o705_sub_plan(h),o705_sub_plan(h)?o705_filter_hz(h):0u,
+          (unsigned)o705_rx_ok(h),(unsigned)rx_bench_fresh(),rx_bench_lock()); }
+#endif
     say("caps: rx %u..%u Hz, rx %s, tx no (ban), eeprom store %s", RX_HZ_MIN, RX_HZ_MAX, "yes", eepcfg_active() ? "active" : "off");
+    if (boot_path == BOOT_DUAL)
+        say("boot: services %s, %s", boot_services_ready() ? "on" : "waiting",
+            boot_confirmed() ? "RAM acknowledgement only" : "unconfirmed");
     say("boot: confirm() %d%s, bootloader %s, uptime %u s", bl_confirm_result, bl_confirm_result == -100 ? " (not yet)" : "", bl_text, ms_now() / 1000u);
     say("settings: %s; sd: %s", eepcfg_source() == O705_SET_EEPROM ? "EEPROM block" : "built-in defaults (RAM)", sd_mounted ? "mounted" : "no card");
 }
@@ -132,7 +146,7 @@ static void c_shot(const char *arg)
     uint8_t hd[54];
     if (REG8(0xFCFE0438u) & 0x02u) { say("screenshot: FAILED: the LCD controller has no clock"); return; }
     {   /* which buffer (v07): default = the topmost plane shown; `plane N` = graphics plane N as its registers say; `front` = the
-         * front buffer LCD_FLIP writes (LCD_FB_ADDR, what plane 2 should scan); `back` = the application's back buffer */
+         * current plane 2 scan buffer (ATV alternates scan pages); `back` = the application's back buffer */
         int top = -1, want = -1;
         char sub[8]; int n = 0;
         while (arg[n] && arg[n] != ' ' && n < 7) { sub[n] = arg[n]; n++; }
@@ -143,12 +157,12 @@ static void c_shot(const char *arg)
                 say("screenshot: plane %d: read %u, display select %u, base %08x, stride %u, %u x %u, format %u", i, REG32(b + 0x04) & 1u, REG32(b + 0x20) & 3u,
                     REG32(b + 0x0C), (REG32(b + 0x10) >> 16) & 0x7FFFu, ((REG32(b + 0x1C) >> 16) & 0x7FFu) + 1u, ((REG32(b + 0x18) >> 16) & 0x7FFu) + 1u, REG32(b + 0x1C) >> 28);
             }
-            say("screenshot: front buffer (LCD_FLIP target) %08x, application back buffer %08x", LCD_FB_ADDR, O705_LCD_BACK);
+            say("screenshot: front buffer (LCD_FLIP target) %08x, application back buffer %08x", REG32(VDC5 + plane_off[2] + 0x0C), O705_LCD_BACK);
         }
         if (streq(sub, "plane")) { const char *p = arg + n; while (*p == ' ') p++; want = *p >= '0' && *p <= '3' ? *p - '0' : -2; if (want == -2) { say("usage: screenshot plane 0..3"); return; } }
         for (int i = 0; i < 4; i++) { uint32_t b = VDC5 + plane_off[i]; if ((REG32(b + 0x04) & 1u) && (REG32(b + 0x20) & 3u) >= 2u && REG32(b + 0x0C) && (REG32(b + 0x10) >> 16)) top = i; }
         if (want >= 0) top = want;
-        if (streq(sub, "front") || streq(sub, "back")) { base = streq(sub, "front") ? LCD_FB_ADDR : O705_LCD_BACK; stride = 2u * O705_LCD_W; w = O705_LCD_W; h = O705_LCD_H; f6 = 0; }
+        if (streq(sub, "front") || streq(sub, "back")) { base = streq(sub, "front") && REG32(VDC5 + plane_off[2] + 0x0C)==0x20980000u ? 0x20980000u : streq(sub, "front") ? LCD_FB_ADDR : O705_LCD_BACK; stride = 2u * O705_LCD_W; w = O705_LCD_W; h = O705_LCD_H; f6 = 0; }
         else {
             if (top < 0) { say("screenshot: FAILED: no graphics plane is shown"); return; }
             base = REG32(VDC5 + plane_off[top] + 0x0C); stride = (REG32(VDC5 + plane_off[top] + 0x10) >> 16) & 0x7FFFu;
@@ -189,7 +203,9 @@ static void leave(const char *why)
 {
     int d = 0;
     state_flush();                                  /* 20261221v85: the operating state + every pending setting written first (power.c) */
-    if (rx_running()) rx_command(O705_MSG_RX_STOP, 0, 0, &d);
+    if (boot_path == BOOT_DUAL) {
+        if (rx_command(O705_MSG_RX_STOP, 0, 0, &d) != O705_OK) { say("restart refused: sub-CPU state uncertain"); return; }
+    } else if (rx_running()) rx_command(O705_MSG_RX_STOP, 0, 0, &d);
     say("%s: watchdog reset now", why);
     for (uint32_t t0 = ms_now(); con_space() < 4096 && ms_now() - t0 < 300u; ) { con_poll(); wdt_feed(); }   /* (con_flush would starve the watchdog) */
     log_printf("console: %s: receiver off, watchdog reset", why);
@@ -199,6 +215,7 @@ static void leave(const char *why)
 static void c_bootmenu(void)
 {
     static FIL f;
+    if (boot_path != BOOT_LEGACY_RIG) { say("bootmenu: hold POWER through reset for Boot"); return; }
     static const char txt[] = "stay-in-the-menu\r\n";
     UINT wr = 0; int fr;
     if (!sd_mounted) { say("bootmenu: FAILED: no SD card mounted - \\OPEN705\\CMD.TXT cannot be written (POWER held 3 s at power-on instead)"); return; }
@@ -360,6 +377,76 @@ static void run(char *l)
     con_cmds++;
     if (!*l) { prompt(); return; }
     if (streq(l, "ver") || streq(l, "version")) c_ver();
+#if BI_USB_ONESHOT
+#if O705_RX_BENCH
+    else if (streq(l,"atvlog")) {
+        if (src!=0 || !usbcdc_dtr(0)) say("atvlog: USB DTR required");
+        else if (*a) say("usage: atvlog");
+        else {
+            extern char app_log[16][96];
+            extern uint32_t app_log_n;
+            unsigned end=app_log_n;
+            for(unsigned age=16;age;--age){
+                const char *s=app_log[(end-age)&15];
+                if(!strncmp(s,"ATV: ",5))say("%s",s);
+            }
+        }
+    }
+    else if (streq(l,"atvsnd")) {
+        if(src!=0 || !usbcdc_dtr(0))say("atvsnd: USB DTR required");
+        else if(*a)say("usage: atvsnd");
+        else say("AV705/1 ms=%u hz=%u st=%u mix=%u trim=%d ready=%u mute=%u score=%u level=%u pcm=%u lost=%u fields=%u pic=%u",
+            ms_now(),atv.hz,atv.status,atv.mix,atv.mix_trim,atv.mix_ready,atv.mix_mute,
+            atv.mix_score,atv.mix_level,atv.played,atv.lost,atv.fields,atv.pictures);
+    }
+    else if (streq(l,"atvdiag")) {
+        if (src!=0 || !usbcdc_dtr(0)) say("atvdiag: USB DTR required");
+        else if (*a) say("usage: atvdiag");
+        else say("ATV705/1 ms=%u hz=%u st=%u g=%u y=%u pic=%u c=%u rgb=%u why=%u bin=%d stable=%u rank=%u mag=%u folded=%d dot=%d cross=%d fields=%u fix=%u porch=%u coh=%u pos=%d active=%u clip=%u pool=%u",
+            ms_now(),atv.hz,atv.status,atv.gain,atv.peak,atv.pictures,
+            atv.color,atv.rgb,atv.pal_reject,atv.rf_peak_hz,atv.rf_consistent,
+            atv.pal_rank,atv.pal_power,atv.pal_offset,atv.pal_dot,atv.pal_cross,atv.fields,
+            atv.repairs,atv.porch,atv.coherence,atv.porch_phase,atv.active_power,atv.clip,atv.pooled);
+    }
+    else if (streq(l,"atvif")) {
+        extern void atvif_console(int,const char *,char *,int);
+        char result[160]; atvif_console(src,a,result,sizeof result); say("%s",result);
+    }
+#endif
+    else if (streq(l,"scdiag")) {
+        if (src!=0 || !usbcdc_dtr(0)) say("scdiag: USB DTR required");
+        else if (*a) say("usage: scdiag");
+        else {
+            extern uint32_t rx_scope_frames, rx_scope_xrun;
+            say("SC705/1 ms=%u rx=%u ring=%u app=%u drawn=%u xrun=%u bad=%u over=%u seqerr=%u late=%u",
+                ms_now(), ifd_scope_count(), rx_scope_frames, rad_scope_frames, rad_scope_drawn,
+                rx_scope_xrun, ifd_scope_errors(), ifd_sc40.overwritten, ifd_sc40.lost, ifd_sc40.late);
+            say("SPI705/1 fast=%u us=%u max=%u sum=%u fallback=%u drawus=%u screen=%d span=%d d3=%d",
+                ifd_sc40.fast, ifd_sc40.body_us, ifd_sc40.max_us, ifd_sc40.sum_us,
+                ifd_sc40.fallback, rad_scope_us, ui_cur, rad_span, rad_scope3d);
+        }
+    }
+    else if (streq(l,"dvdiag")) {
+        if (src!=0 || !usbcdc_dtr(0)) say("dvdiag: USB DTR required");
+        else if (*a) say("usage: dvdiag");
+        else {
+#define DV_TIME_ARGS(k) ov_time.stage[k].calls,ov_time.stage[k].peak,ov_time.stage[k].slow
+            say("DV705/1 ms=%u m=%u check=%u taken=%u iq=%u imax=%u i2=%u pull=%u pmax=%u p2=%u fill=%u fmax=%u f2=%u loops=%u lmax=%u l22=%u",
+                ms_now(),(unsigned)ov_status.mode,ov_time.check,ov_time.taken,
+                DV_TIME_ARGS(OVT_IQ), DV_TIME_ARGS(OVT_PULL), DV_TIME_ARGS(OVT_PLAY), DV_TIME_ARGS(OVT_LOOP));
+#undef DV_TIME_ARGS
+        }
+    }
+    else if (streq(l,"rxdiag")) {
+        if (src!=0 || !usbcdc_dtr(0)) say("rxdiag: USB DTR required");
+        else if (*a) say("usage: rxdiag");
+        else { char result[272]; ov_rx_diag(result,sizeof result); say("%s",result); }
+    }
+    else if (streq(l,"test705")) {
+        if (src!=0 || !usbcdc_dtr(0)) say("test705: USB DTR required");
+        else { char result[192]; owner_usb_console(a,result,sizeof result); say("%s",result); }
+    }
+#endif
     else if (streq(l, "status")) c_status();
     else if (streq(l, "log")) c_log();
     else if (streq(l, "screenshot") || streq(l, "shot")) c_shot(a);
@@ -462,7 +549,7 @@ static void run(char *l)
             am_us_max = 0;
         }
     }
-    else if (streq(l, "help") || streq(l, "?")) { say("commands: ver | status | scope dump|ui | log | screenshot [usb|info|front|back|plane N] | bootmenu | reboot | poweroff | touch | cw [on|off] | rx restart | rx mute on|off | rx eq L M H|on|off | dsp words|report | panel off|on | app pause|run | vfo | wlan status | freq [<Hz> [mode]] | span [0..8] | ref [-30..30] | tx enable on|off, power N, tune <s>, mode usb|lsb|cw|am|fm, key <s> [tone|twotone], scope on|off|nodraw, off, status, help | civ on | ext status | time [status|source <m>|ntp|lf dcf77|eczas|stop] | spot [stat|send]   (service console)"); say("commands: state [save]   (20261218v25: the operating state kept over power-off)"); say("commands: ref duty 0..511|ppm <x>|off|stock|trim <n> (alias refosc; bare ref shows it too)   (20261220v78: the TCXO reference trim REFV, RAM only except trim)"); say("commands: accel [on|off|zero|clear] | gps [sats]   (20261220: the accelerometer KX123, the GPS receiver's satellites)"); say("commands: sd [info] | sd ls [dir] | sd del <path> | sd put2 <path> <size> <sha256>   (20261221v89: the card; put2 = streamed upload, tools/svcfile.py put)"); say("commands: dvdsp on [Mbit/s]|off|status|ping|bench [bytes] [n]|busy <ms>|sleep|wake|clock 98|196|rate N   (20261219v02: the DV-DSP coprocessor, phase 1)"); say("commands: idle [bl|apo <s>|off|wake]   (20261222v94: the auto power-off / backlight timer; bl / apo = a RAM-only override in seconds for a bench test)"); say("commands: ui [screen <NAME>|sweep <s>]   (20261222v96: the screen shown, the METER screen's drawing cost; show a screen, nothing stored; sweep the METER needle)"); say("commands: ota [stat] | check | list | get <tag> [bl] | cancel | ca [del]   (20261224: the online update from GitHub Releases, docs/OTA.md)"); say("commands: rec [stat]|start|stop|ls | play <name>|stop   (20261225: the tape recorder, \\OPEN705\\REC\\*.WAV)"); say("commands: mic [clear]   (20261225: the HM-243 keys A / B / UP / DN on AN6: line, key, the levels held since `mic clear`)"); say("commands: mem [load|save]   (20261225: the memory channels, \\OPEN705\\MEMORY.CSV; vfo shows the duplex)"); }
+    else if (streq(l, "help") || streq(l, "?")) { say("commands: ver | status | scope dump|ui | log | screenshot [usb|info|front|back|plane N] | bootmenu | reboot | poweroff | touch | cw [on|off] | rx restart | rx mute on|off | rx eq L M H|on|off | dsp words|report | panel off|on | app pause|run | vfo | wlan status | freq [<Hz> [mode]] | span [0..8] | ref [-30..30] | tx enable on|off, power N, tune <s>, mode usb|lsb|cw|am|fm, key <s> [tone|twotone], scope on|off|nodraw, off, status, help | civ on | ext status | time [status|source <m>|ntp|lf dcf77|eczas|stop] | spot [stat|send]   (service console)"); say("commands: state [save]   (20261218v25: the operating state kept over power-off)"); say("commands: ref duty 0..511|ppm <x>|off|stock|trim <n> (alias refosc; bare ref shows it too)   (20261220v78: the TCXO reference trim REFV, RAM only except trim)"); say("commands: accel [on|off|zero|clear] | gps [sats]   (20261220: the accelerometer KX123, the GPS receiver's satellites)"); say("commands: sd [info] | sd ls [dir] | sd del <path> | sd put2 <path> <size> <sha256>   (20261221v89: the card; put2 = streamed upload, tools/svcfile.py put)"); say("commands: dvdsp on [Mbit/s]|off|status|ping|bench [bytes] [n]|busy <ms>|sleep|wake|clock 98|196|rate N   (20261219v02: the DV-DSP coprocessor, phase 1)"); say("commands: idle [bl|apo <s>|off|wake]   (20261222v94: the auto power-off / backlight timer; bl / apo = a RAM-only override in seconds for a bench test)"); say("commands: ui [screen <NAME>|sweep <s>]   (20261222v96: the screen shown, the METER screen's drawing cost; show a screen, nothing stored; sweep the METER needle)"); say("commands: ota [stat] | check | cancel (application only, no install)"); say("commands: rec [stat]|start|stop|ls | play <name>|stop   (20261225: the tape recorder, \\OPEN705\\REC\\*.WAV)"); say("commands: mic [clear]   (20261225: the HM-243 keys A / B / UP / DN on AN6: line, key, the levels held since `mic clear`)"); say("commands: mem [load|save]   (20261225: the memory channels, \\OPEN705\\MEMORY.CSV; vfo shows the duplex)"); }
     else say("unknown command '%s' (help)", l);
     out("=DONE\r\n\r\n", 9);
     prompt();

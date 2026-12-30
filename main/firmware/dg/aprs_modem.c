@@ -1,7 +1,7 @@
 /* open705 product firmware - APRS modem: AX.25 UI frame codec, HDLC, Bell 202 AFSK 1200 (docs/APRS.md 3). GPL-3.
  *
  * Receive (afsk_rx_*): IQ pairs of the IF-DSP stream (12 kS/s complex, centre = the dial = the FM carrier) -> FM discriminator
- * (angle of z[n] z*[n-1], Hz) -> DC blocker -> two quadrature correlators over one bit (10 samples) at 1200 Hz (mark) and 2200 Hz
+ * (normalised cross product, Hz at small deviation) -> DC blocker -> two quadrature correlators over one bit (10 samples) at 1200 Hz (mark) and 2200 Hz
  * (space) -> decision (|mark|^2 - |space|^2) / (|mark|^2 + |space|^2) -> clock recovery (a 32-bit DPLL at 1200 bit/s, nudged towards
  * every decision transition) -> NRZI -> HDLC (flags, bit unstuffing, abort) -> FCS (CRC-16 X.25) -> the frame callback.
  * The decision is normalised, so the receiver does not care about the deviation (1.5 .. 4.5 kHz work) nor about the tone twist of a
@@ -14,17 +14,6 @@
 #include "aprs.h"
 
 /* ------------------------------------------------------------------ small maths (no libm) */
-static float fabsf_(float x) { return x < 0 ? -x : x; }
-static float atan2f_(float y, float x)                     /* |error| < 0.0002 rad */
-{
-    float ax = fabsf_(x), ay = fabsf_(y), mn = ax < ay ? ax : ay, mx = ax < ay ? ay : ax, a, s, r;
-    if (mx <= 0.0f) return 0.0f;
-    a = mn / mx; s = a * a;
-    r = ((-0.0464964749f * s + 0.15931422f) * s - 0.327622764f) * s * a + a;
-    if (ay > ax) r = 1.57079637f - r;
-    if (x < 0) r = 3.14159274f - r;
-    return y < 0 ? -r : r;
-}
 static float sin_turn(float t)                              /* sin(2 pi t), any t (Taylor on the reduced argument, for tables) */
 {
     float x, x2;
@@ -186,7 +175,7 @@ void afsk_rx_init(struct afsk_rx *d, aprs_frame_cb cb, void *user)
 {
     memset(d, 0, sizeof *d);
     lo_init();
-    d->pi = 1.0f; d->cb = cb; d->user = user;
+    d->cb = cb; d->user = user;
 }
 int afsk_rx_dcd(const struct afsk_rx *d) { return d->dcd_ms && d->samples / 12u - d->dcd_ms < 500u; }
 static void hdlc_bit(struct afsk_rx *d, int b)
@@ -256,8 +245,15 @@ void afsk_rx_iq(struct afsk_rx *d, const int32_t *iq, int n)
         int m = n > 64 ? 64 : n;
         for (int k = 0; k < m; k++) {
             float i = (float)iq[2 * k] * 4.656613e-10f, q = (float)iq[2 * k + 1] * 4.656613e-10f;
-            float re = i * d->pi + q * d->pq, im = q * d->pi - i * d->pq;
-            out[k] = atan2f_(im, re) * (float)APRS_FS / 6.28318531f;
+            /* Bell 202 needs tone energy, not an exact FM audio waveform.
+             * 2 Im(z[n] conj(z[n-1])) / (|z[n]|^2 + |z[n-1]|^2) is bounded
+             * by one. It suppresses a faded pair and avoids +/-pi branch
+             * jumps that made individual noisy samples dominate a bit.
+             * The floor only covers zero (even one IQ LSB has power >2e-19).
+             * Keep the original single PLL, HDLC and mandatory FCS. */
+            float im = q * d->pi - i * d->pq;
+            float p = i * i + q * q + d->pi * d->pi + d->pq * d->pq;
+            out[k] = im * ((float)APRS_FS / 3.14159265f) / (p + 1e-30f);
             d->pi = i; d->pq = q;
         }
         afsk_rx_audio(d, out, m);

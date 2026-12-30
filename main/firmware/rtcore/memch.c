@@ -69,11 +69,24 @@ static int get_rec(const char *p, struct memch *m)       /* 0 ok */
 }
 
 /* ---------------------------------------------------------------- the table (civ.c and the keys) */
-static void changed(void) { C.dirty = 1; C.t_dirty = ms_now(); C.gen++; }
+static void changed(void)
+{
+    C.dirty = 1; C.t_dirty = ms_now(); C.gen++;
+#if BI_OWNER
+    owner_mem_changed();
+#endif
+}
 int memch_n(void) { return MEM_N; }
 int memch_used(void) { int n = 0; for (int i = 0; i < MEM_N; i++) n += M[i].used; return n; }
 int memch_sel(void) { return C.sel; }
-void memch_select(int n) { if (n >= 0 && n < MEM_N) C.sel = (uint8_t)n; }
+void memch_select(int n)
+{
+    if (n<0 || n>=MEM_N || n==C.sel) return;
+    C.sel=(uint8_t)n;
+#if BI_OWNER
+    owner_mem_changed();
+#endif
+}
 const struct memch *memch_get(int n) { return n >= 0 && n < MEM_N ? &M[n] : 0; }
 int memch_set(int n, const struct memch *m)              /* 0 ok (m NULL or not used = clear) */
 {
@@ -89,7 +102,7 @@ int memch_recall(int n)                                   /* to the application 
     memset(&s, 0, sizeof s);
     k = snprintf_(s.kv, (int)sizeof s.kv, "memgo=%02d,", n);
     put_rec(&M[n], s.kv + k, (int)sizeof s.kv - k);
-    C.sel = (uint8_t)n;
+    memch_select(n);
     return rt_app_event(O705_EV_SETTING, &s, sizeof s) ? 0 : -1;
 }
 
@@ -245,7 +258,9 @@ static int csv_save(void)
     FIL f; UINT bw; int fr, n = 0;
     f_mkdir("/OPEN705");
     fr = f_open(&f, MEM_PATH, FA_WRITE | FA_CREATE_ALWAYS);
-    if (fr == FR_OK) fr = f_write(&f, HDR, sizeof HDR - 1, &bw);
+    if (fr!=FR_OK) { C.fails++; return -1; }
+    fr = f_write(&f, HDR, sizeof HDR - 1, &bw);
+    if (fr==FR_OK && bw!=sizeof HDR-1) fr=FR_DISK_ERR;
     for (int i = 0; i < MEM_N && fr == FR_OK; i++) {
         const struct memch *m = &M[i]; int k; uint32_t t;
         if (!m->used) continue;
@@ -255,6 +270,7 @@ static int csv_save(void)
                       m->tmode == 1 ? "Tone" : m->tmode == 2 ? "TSQL" : m->tmode == 3 ? "DTCS" : "", m->rtone / 10u, m->rtone % 10u, m->ctone / 10u, m->ctone % 10u,
                       (m->dcs >> 6) & 7, (m->dcs >> 3) & 7, m->dcs & 7, m->pol ? "RR" : "NN", (m->dcs >> 6) & 7, (m->dcs >> 3) & 7, m->dcs & 7, mode_csv(m));
         fr = f_write(&f, lb, (UINT)k, &bw);
+        if (fr==FR_OK && bw!=(UINT)k) fr=FR_DISK_ERR;
         n++;
     }
     if (fr == FR_OK) fr = f_close(&f); else f_close(&f);
@@ -264,13 +280,103 @@ static int csv_save(void)
     return n;
 }
 
+#if BI_OWNER
+/* The single transferable profile also holds the CHIRP channel table.
+ * Keep the CSV for interoperability. Import an externally changed, clean
+ * CSV on boot. A missing export never erases the archived table. */
+enum { MR_BYTES=36, MR_LEN=8+MEM_N*MR_BYTES };
+_Static_assert(__builtin_offsetof(struct memch,name)==20 && MR_LEN<=4032,"memory layout");
+static uint32_t csv_id;
+static uint32_t csv_stamp(void)
+{
+    FIL file;
+    if (f_open(&file,MEM_PATH,FA_READ)!=FR_OK) return 0;
+    uint32_t h=2166136261u;
+    uint8_t buf[256]; UINT n=0;
+    /* Limit boot-time work on an invalid export. */
+    if (f_size(&file)>65536u) h=0;
+    else do {
+        if (f_read(&file,buf,sizeof buf,&n)!=FR_OK) { h=0;break; }
+        for (unsigned i=0;i<n;i++) h=(h^buf[i])*16777619u;
+    } while (n==sizeof buf);
+    f_close(&file);
+    return h;
+}
+int owner_mem_available(void) { return C.loaded && (C.dirty || C.sel || memch_used()); }
+unsigned owner_mem_pack(uint8_t *buf)
+{
+    /* Exactly the little-endian fields through pol and 16 name bytes.
+     * No struct padding, stale suffix or compiler-sized pointers. */
+    if (C.dirty && owner_mem_card()) {
+        if (csv_save()>=0) C.dirty=0;
+        csv_id=csv_stamp();
+    }
+    memset(buf,0,MR_LEN);
+    buf[0]=C.sel;buf[1]=MEM_N;buf[2]=MR_BYTES;
+    memcpy(buf+4,&csv_id,4);
+    for (int i=0;i<MEM_N;i++) if (M[i].used) {
+        uint8_t *p=buf+8+i*MR_BYTES;
+        memcpy(p,&M[i],20);
+        memcpy(p+20,M[i].name,strlen(M[i].name));
+    }
+    return MR_LEN;
+}
+int owner_mem_unpack(const uint8_t *buf,unsigned n,int apply)
+{
+    if (n!=MR_LEN || buf[0]>=MEM_N || buf[1]!=MEM_N || buf[2]!=MR_BYTES || buf[3]) return 0;
+    if (apply) {
+        C.loaded=1; C.sel=buf[0];
+        memcpy(&csv_id,buf+4,4);
+        uint32_t id=csv_stamp();
+        if (id && id!=csv_id && csv_load()>=0 && !L.bad && !L.skip) {
+            csv_id=id;owner_mem_changed();return 1;
+        }
+    }
+    for (int i=0;i<MEM_N;i++) {
+        struct memch m={0};
+        memcpy(&m,buf+8+i*MR_BYTES,MR_BYTES);
+        if (m.used) {
+            char line[96]; struct memch v;
+            int k=put_rec(&m,line,sizeof line);
+            if (m.used!=1 || m.pol>1 || m.dcs>511 || k<=0 || k>=(int)sizeof line || get_rec(line,&v)) return 0;
+        } else memset(&m,0,sizeof m);
+        if (apply) M[i]=m;
+    }
+    if (apply) {
+        C.gen++;
+        snprintf_(C.stat,sizeof C.stat,"%d channels from BI705.CFG",memch_used());
+        log_printf("mem: %s",C.stat);
+    }
+    return 1;
+}
+#endif
+
 /* ---------------------------------------------------------------- main loop: the card at start, the save after a change */
 void memch_poll(void)
 {
-    if (!C.loaded && sd_mounted) { C.loaded = 1; if (!C.dirty) csv_load(); }   /* (a channel stored before the card came: the card's file is not read over it) */
-    if (C.dirty && ms_now() - C.t_dirty >= SAVE_MS) {
+    if (!C.loaded && sd_mounted) {
+        C.loaded=1;
+        if (!C.dirty) {
+            int got=csv_load();
+#if BI_OWNER
+            if (got>0 && !L.bad) {csv_id=csv_stamp();owner_mem_changed();}
+#else
+            (void)got;
+#endif
+        }
+    }
+    if (C.dirty && ms_now()-C.t_dirty>=SAVE_MS) {
+#if BI_OWNER
+        if (!owner_mem_card()) {
+            snprintf_(C.stat,sizeof C.stat,"no original SD: temporary");
+            C.dirty=0;return;
+        }
+        if (csv_save()>=0) { C.dirty=0; csv_id=csv_stamp(); owner_mem_changed(); }
+        else C.t_dirty=ms_now();
+#else
         C.dirty = 0;
         if (sd_mounted) csv_save(); else snprintf_(C.stat, sizeof C.stat, "no SD card: the channels last until power-off");
+#endif
     }
 }
 
@@ -293,7 +399,7 @@ int memch_setting(const char *kv, int put, char *out, int cap)  /* 1 handled, 0 
         uint32_t x; const char *e;
         if (!put) { snprintf_(out, cap, "memsel=%02u", C.sel); return 1; }
         if (!v || !(e = num_(v, &x, 2)) || *e || x >= MEM_N) return -O705_ERANGE;
-        C.sel = (uint8_t)x; return 1;
+        memch_select((int)x); return 1;
     }
     if (is_key(kv, "memstat", &v)) {
         if (put) return -O705_EDENIED;
@@ -304,7 +410,14 @@ int memch_setting(const char *kv, int put, char *out, int cap)  /* 1 handled, 0 
         if (!v || (!streq(v, "load") && !streq(v, "save"))) return -O705_ERANGE;
         if (!sd_mounted) { snprintf_(C.stat, sizeof C.stat, "no SD card"); return -O705_ESTATE; }
         C.loaded = 1;
-        if (v[0] == 'l') { C.dirty = 0; return csv_load() < 0 ? -O705_EIO : 1; }
+        if (v[0]=='l') {
+            C.dirty=0;
+            if (csv_load()<0) return -O705_EIO;
+#if BI_OWNER
+            csv_id=csv_stamp();owner_mem_changed();
+#endif
+            return 1;
+        }
         C.dirty = 0;
         return csv_save() < 0 ? -O705_EIO : 1;
     }

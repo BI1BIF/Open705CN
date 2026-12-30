@@ -1,0 +1,78 @@
+--- a/src/dsp_rx.asm
++++ b/src/dsp_rx.asm
+@@ -242,6 +242,8 @@
+     BIT CLR LIRPTL 0x1000
+     BIT CLR FLAGS HSK1          # HSK1 low = "the program runs" [I 128bbe]; the CPU's 020000A0 is taken by the polled link
+     DM(PR_ON) = M1              # PROBE = 1 only: HSK0 diagnostics from now on (src/board.inc pr_tick)
++    R0 = 63
++    DM(SC_IDLE_MASK) = R0
+     R0 = 0x1D1E000C             # IDLE_MAGIC: an idle pass below is 12 instructions (the runner's INSNS leaves them out:
+     DM(IDLE_MAGIC) = R0         # src/iq_hook.h idle_insns; check.sh budgets keep counting work only)
+ main:                           # idle pass: 12 instructions; the link and the timer latch at least every 64 idle passes (~3 us)
+@@ -253,7 +255,7 @@
+     R0 = DM(IDLE_N)
+     R0 = R0 + 1
+     DM(IDLE_N) = R0
+-    R1 = 63
++    R1 = DM(SC_IDLE_MASK)
+     R0 = R0 AND R1
+     COMP(R0, R13)
+     IF NE JUMP main
+--- a/src/scope.inc
++++ b/src/scope.inc
+@@ -72,6 +72,7 @@
+ .equ WR_POW, 0xE2000
+ .equ SPCTL3, 0x401
+ .equ RXSP3A, 0x465
++.equ SC_IDLE_MASK, SC + 47    # low bits used for idle polling
+ .data SC
+ .zero 0x30
+ 
+@@ -79,6 +80,8 @@
+     R4 = 0x6C
+     COMP(R6, R4)
+     IF NE RTS
++    R4 = 63
++    DM(SC_IDLE_MASK) = R4
+     R4 = LSHIFT R3 BY -16
+     R5 = 0xFF
+     R4 = R4 AND R5
+@@ -279,6 +282,8 @@
+     F9 = 0.125
+     DM(SC_DINV) = F9
+ stx_rs:                         # the frame starts anew: no half capture, the average from the next frame
++    R9 = 63
++    DM(SC_IDLE_MASK) = R9
+     DM(SC_TXF) = R13
+     DM(SC_N) = R13
+     DM(SC_DC) = R13
+@@ -591,6 +596,20 @@
+     DM(SC_ST) = R10
+     DM(SC_TXF) = R13            # (23a) a receive burst: flag bit 3 clear (a transmit monitor frame before it left it set)
+     DM(SC_WK) = M1              # (22C) a frame to compute
++    # 500k, 1M and 2M wide RX triggers only. Leave playback and SPORT guards intact.
++    R10 = DM(AP_ON)
++    COMP(R10, R13)
++    IF EQ RTS
++    R10 = DM(SC_SPAN)
++    R11 = 6
++    COMP(R10, R11)
++    IF LT RTS
++    R10 = DM(SC_RATE)
++    R11 = 3
++    COMP(R10, R11)
++    IF NE RTS
++    R10 = 15
++    DM(SC_IDLE_MASK) = R10
+     RTS
+ 
+ sc_worktx:                      # (23a) main loop, work path (dsp_rx.asm m_work): sc_work only while transmitting (receive: as before, idle
+@@ -911,6 +930,8 @@
+     R3 = 240
+     COMP(R2, R3)
+     IF LT RTS
++    R4 = 63
++    DM(SC_IDLE_MASK) = R4
+     R4 = 6
+     DM(SC_ST) = R4
+     RTS

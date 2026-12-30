@@ -60,6 +60,11 @@
 .equ AP_MQ, AP + 14             # (27C) DCX_REC on: 7E 0C bit 0 OR bit 1 (ap_rec every frame)
 .equ AP_LPS, AP + 0x10          # the low pass's 4 x (s1, s2), 0xB7710..0xB7717 (the transmit taps)
 .equ AP_RLS, AP + 0x18          # (27C) the recorder's receive low pass: 4 x (s1, s2), 0xB7718..0xB771F
+.equ AP_DV1, AP + 0x20          # decoded RX only, previous two input samples
+.equ AP_DV2, AP + 0x21
+.equ AP_M1, AP + 0x22           # most recent three filtered samples
+.equ AP_M2, AP + 0x23
+.equ AP_M3, AP + 0x24
 .equ AP_SPCTL7, 0x4801          # [D HWR appendix A]: SPCTL7 / TXSP7B (as src/iqout.inc IQSTAB row 2)
 .equ AP_TXSP7B, 0x4866
 .equ AP_SP7ON, 0x038189F0       # SPEN_B, SPTRAN, SLEN 32, I2S, BHD (src/iqout.inc IQSTAB row 2: the same control word)
@@ -111,6 +116,11 @@ apc_d:
     COMP(R4, R5)
     IF NE RTS
     DM(AP_W0D) = R3
+    DM(AP_DV1) = R13
+    DM(AP_DV2) = R13
+    DM(AP_M1) = R13
+    DM(AP_M2) = R13
+    DM(AP_M3) = R13
     R5 = 1
     R7 = R3 AND R5
     DM(AP_PL) = R7
@@ -291,8 +301,12 @@ apx_rd:
     R5 = 0x18000000             # DXS_B
     R4 = DM(T_SPCTL5)
     R4 = R4 AND R5
-    IF EQ JUMP apx_m
+    IF EQ JUMP apx_empty
     R1 = DM(T_RXSP5B)           # the first word waiting
+    R4 = DM(AP_W0D)
+    R5 = 4
+    R4 = R4 AND R5
+    IF NE R8 = PASS R1          # .39 mirrored digital L/R: a lone R is valid too
     R4 = DM(AP_N5)
     R4 = R4 + 1
     DM(AP_N5) = R4
@@ -310,11 +324,49 @@ apx_rd:
     R5 = 1
     R4 = R4 AND R5
     IF NE R8 = PASS R1
+    JUMP apx_m
+apx_empty:
+    R4 = DM(AP_W0D)
+    R5 = 4
+    R4 = R4 AND R5
+    IF EQ JUMP apx_m
+    F4 = DM(AP_DV1)             # one late frame: hold, then decay smoothly on a real stop
+    F5 = 0.96875
+    F4 = F4 * F5
+    JUMP apx_filter
 apx_m:
     R4 = 0xFFFFFF00
     R8 = R8 AND R4
     R4 = -31
     F4 = FLOAT R8 BY R4
+    R5 = DM(AP_W0D)
+    R8 = 4
+    R5 = R5 AND R8
+    IF EQ JUMP apx_mix
+    # Decoded voice at 48 kHz only. Bound the middle sample to its
+    # neighbours to reject single-word clicks, then reject fs/4 images.
+    # Strictly inside RX: F0 (incl. tones), TX MOD and analog RX untouched.
+apx_filter:
+    F5 = DM(AP_DV1)
+    F8 = DM(AP_DV2)
+    DM(AP_DV1) = F4
+    DM(AP_DV2) = F5
+    F1 = MIN(F4, F8)
+    F4 = MAX(F4, F8)
+    F5 = MIN(F5, F4)
+    F4 = MAX(F5, F1)
+    F1 = DM(AP_M1)
+    F5 = DM(AP_M2)
+    F8 = DM(AP_M3)
+    DM(AP_M1) = F4
+    DM(AP_M2) = F1
+    DM(AP_M3) = F5
+    F4 = F4 + F1
+    F5 = F5 + F8
+    F4 = F4 + F5
+    F5 = 0.25
+    F4 = F4 * F5
+apx_mix:
     F5 = 0.5
     F4 = F4 * F5
     F0 = F0 + F4

@@ -5,22 +5,65 @@
  * Themes DAY NIGHT PHOSPHOR AMBER the same way (THEME_<NAME>.PAL). Binds = what a widget shows, actions = what a tap / hold does;
  * the physical keys use the same actions with fixed bindings (m_radio_ui.c). RECEIVE ONLY: action tx only says "TX disabled". */
 #include "ui.h"
+#include "owner_digi.h"
+#include "owner_cw.h"
 #include "ui_builtin.h"
 #include "map.h"                                   /* 20261218: the APRS screens (aprsview.c) */
 #include "dg.h"                                    /* (20261218v33: B_RDS, dg_rds_line) */
 
 struct uiscr ui_scr[SC_N];
 const char *const ui_scr_name[SC_N] = { "MAIN", "SCOPE", "ANALOG", "DUAL", "BAND", "MENU", "XVTR", "FREQ", "GROUP", "EDIT", "CHOICE", "POPUP", "FUNC", "MPOP", "DIGI", "KBD", "MODE", "FILTER", "DGMODE", "DGSUB", "DGIMG", "FDV", "APRS", "MAP", "PMR", "DATV", "MOTION", "GPS", "METER" };
-int ui_cur = SC_MAIN, ui_home = SC_MAIN, rad_theme, rad_uiset = 1;
+int ui_cur = SC_MAIN, ui_home = SC_MAIN, rad_theme = TH_MINT, rad_uiset = 1;
 const int ui_scr_n = SC_N;                  /* (20261222v96: the console's `ui screen`) */
-int ui_is_home(int s) { return s == SC_MAIN || s == SC_ANALOG || s == SC_DUAL || s == SC_METER; }   /* (20261222v95: + METER) */
+int ui_is_home(int s) { return s == SC_MAIN || s == SC_ANALOG || s == SC_DUAL; }
 uint16_t ui_pal[K_N];
 char ui_err[160];
-static uint16_t theme_pal[4][K_N];
-static const char *const theme_name[4] = { "DAY", "NIGHT", "PHOSPHOR", "AMBER" };
-static int stack[4], sp;                    /* the screens to go back to */
+static uint16_t theme_pal[TH_GRAPHITE+1][K_N];
+static const char *const theme_name[TH_N] = { "DAY", "NIGHT", "PHOSPHOR", "AMBER", "MINT", "BLUE", "GOLD", "GRAPHITE", "GRAPHITE_BLUE", "GRAPHITE_GOLD",
+    "TEAL","SKY","LIME","YELLOW","ORANGE","CORAL","RED","INDIGO","PURPLE","MAGENTA","PINK","SILVER" };
+int rad_fn_page,owner_rx_tab;
+
+/* Save list position along with each return target. A child may use
+ * rad_sel and set_grp for a completely different screen. */
+struct nav_state { int page,group,selection,fn,home,rx; };
+static struct nav_state positions[6];
+int bi_aprs_input; /* 1 editing the APRS target, 2 invalid input */
+static int stack[6], sp;                    /* the screens to go back to */
 static uint8_t loaded;
 static const uint8_t sheet_mode[MIF_NMODES] = { MIF_LSB, MIF_USB, MIF_CW, MIF_CWR, MIF_RTTY, MIF_RTTYR, MIF_AM, MIF_FM, MIF_WFM, MIF_DV, MIF_USBD };   /* MODE.LAY tiles 0..10 (20261218: 10 = USB-D) */
+#if BI_OWNER_BENCH
+/* Only the built-in selector uses row-major tile IDs. Keep the SD layout ABI. */
+static const uint8_t compact_mode[] = {
+    MIF_LSB, MIF_USB, MIF_USBD, MIF_CW, MIF_CWR,
+    MIF_AM, MIF_FM, MIF_WFM, MIF_RTTY, MIF_RTTYR
+};
+enum { MODE_VOICE = sizeof compact_mode, MODE_FT8 = MODE_VOICE + VNX, MODE_FT4, MODE_FDV, MODE_ATV, MODE_DIGI };
+static const char *const compact_extra[] = {
+    "DMR", "YSF", "D-STAR", "P25", "NXDN",
+    "FT8", "FT4", "FreeDV", "ATV", "Decode"
+};
+_Static_assert(MODE_DIGI+1 == OWNER_MODE_N, "mode selector count");
+static int mode_current(void)
+{
+    int v=owner_dv_selected();
+    if (v) return MODE_VOICE+v-1;
+    for (int i=0;i<MODE_VOICE;i++) if (compact_mode[i]==rad_mode) return i;
+    return -1;
+}
+static void mode_grid(struct uiscr *scr)
+{
+    int first=0;
+    while (first<scr->n && scr->w[first].bind!=B_MODETILE) first++;
+    if (first==scr->n || first+OWNER_MODE_N>UI_MAXW) return;
+    scr->n=first+OWNER_MODE_N;
+    for (int i=0;i<OWNER_MODE_N;i++) {
+        struct uiw *w=&scr->w[first+i];
+        if (i) *w=scr->w[first];
+        w->x=8+94*(i%5); w->y=83+47*(i/5); w->h=42;
+        w->barg=w->targ=i;
+    }
+}
+#endif
 int ui_sheet(int s) { return s == SC_BAND || s == SC_MODE || s == SC_FIL || s == SC_DGMODE || s == SC_DGSUB; }   /* (v27: + DGSUB, the Q65 period / submode picker) */   /* (20261218: + DGMODE, the decoder picker of DIGI) */
 
 static const char *const type_name[W_NTYPE] = { "box", "sep", "label", "freq", "vfotag", "meter", "needle", "scope", "key", "tile", "list", "bar", "deco", "wfall", "aprsl", "map", "level", "axes", "trace", "sky", "snr", "ameter" };
@@ -33,7 +76,7 @@ static const char *const act_name[A_N] = { "none", "menu", "screen", "back", "mo
     "entry.digit", "entry.dot", "entry.del", "entry.clr", "entry.unit", "entry.enter", "menu.prev", "menu.next", "xvtr.prev", "xvtr.next",
     "theme.next", "home.next", "na", "freq.entry", "group.open", "edit.dec", "edit.inc", "edit.ok", "edit.cancel", "edit.left", "edit.right",
     "cfg.save", "xvtr.edit", "scope.speed", "tune", "function", "quick", "fn.go", "multi", "dg.mode", "dg.band", "dg.clr", "dg.time",
-    "kbd.key", "kbd.shift", "kbd.del", "kbd.page", "kbd.space", "kbd.show", "sheet", "mode.set", "fil.set", "dg.set", "dg.sub", "dg.page", "fdv", "aprs", "pmr", "datv.sr", "datv.fec", "datv.info", "accel", "gnss", "meter.peak" };
+    "kbd.key", "kbd.shift", "kbd.del", "kbd.page", "kbd.space", "kbd.show", "sheet", "mode.set", "fil.set", "dg.set", "dg.sub", "dg.page", "fdv", "aprs", "pmr", "datv.sr", "datv.fec", "datv.info", "accel", "gnss", "meter.peak", "language", "fn.page", "band.tab" };
 static const char *const bind_name[B_N] = { "none", "text", "mode", "mode.sub", "filter", "filter.sub", "agc", "pamp", "flags", "vin", "utc",
     "rx", "vfo", "vfo.sub", "step", "rit", "band", "info", "meter.value", "meter.name", "freq.main", "freq.sub", "scope.lo", "scope.hdr",
     "scope.hi", "page", "entry", "entry.tune", "xvtr.name", "xvtr.rf", "xvtr.if", "xvtr.lo", "xvtr.err", "xvtr.tx", "xvtr.pwr", "xvtr.n",
@@ -217,6 +260,9 @@ void ui_load(void)
         b = builtin(name);
         if (!b || parse_layout(b, &ui_scr[s], err, sizeof err)) { log_printf("ui: BUG built-in %s: %s", name, b ? err : "missing"); ui_scr[s].n = 0; }
         ui_scr[s].sd = 0;
+#if BI_OWNER_BENCH
+        if (s==SC_MODE) mode_grid(&ui_scr[s]);
+#endif
         if (rad_uiset) {
             int r = sd_text(name);
             if (r < 0) set_err(name, "unreadable");
@@ -226,7 +272,7 @@ void ui_load(void)
             }
         }
     }
-    for (int t = 0; t < 4; t++) {
+    for (int t = TH_MINT; t <= TH_GRAPHITE; t++) {
         const char *b;
         snprintf_(name, sizeof name, "THEME_%s.PAL", theme_name[t]);
         b = builtin(name);
@@ -245,32 +291,158 @@ void ui_load(void)
     for (int s = 0; s < SC_N; s++) for (int i = 0; i < ui_scr[s].n; i++) ui_scr[s].w[i].sig = 0;
     rad_ui_fresh();
 }
+/* The panel has one graphite surface. Extended colors share a waterfall
+ * family while the spectrum line, fill and cursor use their own RGB565 hue. */
+uint16_t ui_accent(int id)
+{
+    static const uint16_t extra[TH_N-TH_TEAL]={
+        RGB(36,218,208), RGB(142,229,255), RGB(188,236,82),
+        RGB(255,225,64), RGB(255,148,51), RGB(255,143,112), RGB(255,102,108),
+        RGB(147,156,255), RGB(191,148,255), RGB(247,119,232),
+        RGB(255,152,202), RGB(201,218,236)
+    };
+    if ((unsigned)(id-TH_TEAL)<TH_N-TH_TEAL) return extra[id-TH_TEAL];
+    return theme_pal[id>=TH_MINT && id<=TH_GOLD?id:TH_MINT][K_ACCENT];
+}
+int ui_signal_theme(void)
+{
+    if (rad_theme<=TH_GOLD) return rad_theme;
+    if (rad_theme>=TH_YELLOW && rad_theme<=TH_RED) return TH_GOLD;
+    return rad_theme==TH_LIME || rad_theme==TH_TEAL ? TH_MINT : TH_BLUE;
+}
 void ui_theme_set(int t)
 {
     if (!loaded) ui_load();
-    rad_theme = t < 0 || t > 3 ? 0 : t;
-    rad_night = rad_theme == 1;
-    memcpy(ui_pal, theme_pal[rad_theme], sizeof ui_pal);
+    static const uint8_t aliases[TH_TEAL]={TH_MINT,TH_RED,TH_MINT,TH_GOLD,
+        TH_MINT,TH_BLUE,TH_GOLD,TH_MINT,TH_BLUE,TH_GOLD};
+    if ((unsigned)t>=TH_N) t=TH_MINT;
+    rad_theme=t<TH_TEAL?aliases[t]:t;
+    rad_night=0;
+    memcpy(ui_pal,theme_pal[TH_GRAPHITE],sizeof ui_pal);
+    const uint16_t *p=theme_pal[ui_signal_theme()];
+    uint16_t c=ui_accent(rad_theme);
+    ui_pal[K_ACCENT]=ui_pal[K_CUR]=c;
+    ui_pal[K_CYAN]=rad_theme>=TH_TEAL ? aa_mix(c,0xffff,12) : p[K_CYAN];
+    ui_pal[K_FILL]=rad_theme>=TH_TEAL ? aa_mix(c,0,3) : p[K_FILL];
+    ui_pal[K_SHADE]=rad_theme>=TH_GOLD ? aa_mix(c,ui_pal[K_SCOPE],5) : p[K_SHADE];
+    ui_pal[K_WF]=p[K_WF]; ui_pal[K_WFHI]=p[K_WFHI];
     rad_ui_fresh();
 }
 void ui_stack_clear(void) { sp = 0; }      /* v97: M.SCOPE's view-screen cycle - EXIT from any of them = home */
+/* Preserve the external layout contract. Built-in editors use a shared
+ * track for bounded levels, two aligned keys for precision parameters,
+ * and a distinct pair of cursor controls only for digit-by-digit editing. */
+static void editor_geometry(void)
+{
+    struct uiscr *screen=&ui_scr[SC_EDIT];
+    if (screen->sd) return;
+    int lo,hi,cursor;
+    int digits=bi_edit_range(&lo,&hi,&cursor);
+    int rail=bi_rail_edit();
+    for (int i=0;i<screen->n;++i) {
+        struct uiw *w=&screen->w[i];
+        if (w->bind==B_EDIT_VALUE) w->h=rail?140:62;
+        if (w->bind==B_EDIT_HELP) w->y=rail?180:96;
+        if (w->type!=W_KEY) continue;
+        int col=w->tap==A_EDIT_DEC?0:w->tap==A_EDIT_LEFT?1:
+                w->tap==A_EDIT_RIGHT?2:w->tap==A_EDIT_INC?3:-1;
+        if (col<0) continue;
+        if (rail || (!digits && (col==1 || col==2))) {
+            w->x=w->y=w->w=w->h=0;
+        } else {
+            w->x=digits?8+118*col:col?243:8;
+            w->y=132;
+            w->w=digits?110:229;
+            w->h=80;
+        }
+    }
+}
+/* Derive the hit targets and the drawing list together, only for the
+ * built-in forms. Restore the standard template before the next text field
+ * or multi-page choice. The keyboard still owns the full ASCII layout. */
+static void form_geometry(int s)
+{
+    static uint8_t changed[2];
+    int num=s==SC_KBD;
+    struct uiscr *screen=&ui_scr[s];
+    if (screen->sd) return;
+    if (changed[num]) {
+        char err[64];
+        const char *layout=builtin(num?"KBD.LAY":"CHOICE.LAY");
+        if (!layout || parse_layout(layout,screen,err,sizeof err)) return;
+        changed[num]=0;
+    }
+    if (!(num?bi_id_keyboard():bi_short_choice())) return;
+    int kept=0;
+    for (int i=0;i<screen->n;i++) {
+        struct uiw *w=&screen->w[i];
+        int a=w->tap;
+        if (num) {
+            if (a==A_KBD_KEY) {
+                int n=w->targ;
+                if ((unsigned)n>=10) continue;
+                w->x=2+96*(n%5); w->w=92;
+                w->y=66+76*(n/5); w->h=71;
+            } else if (a==A_KBD_PAGE || a==A_KBD_SHIFT || a==A_KBD_SPACE) {
+                continue;
+            } else if (a==A_KBD_DEL || a==A_EDIT_CANCEL || a==A_EDIT_OK) {
+                w->x=a==A_KBD_DEL?2:a==A_EDIT_CANCEL?162:322;
+                w->y=238; w->w=156; w->h=32;
+            }
+        } else {
+            if (w->bind==B_PAGE || a==A_MENU_PREV || a==A_MENU_NEXT) continue;
+            if (w->bind==B_EDIT_NAME) w->w=464;
+            if (a==A_EDIT_CANCEL || a==A_EDIT_OK) {
+                w->x=a==A_EDIT_CANCEL?8:243; w->w=229;
+            }
+        }
+        if (kept!=i) screen->w[kept]=*w;
+        kept++;
+    }
+    screen->n=kept;
+    changed[num]=1;
+}
 void ui_go(int s)
 {
+    /* Keep legacy numeric screen IDs stable, including for SD layouts. */
+    if (s == SC_METER) s = SC_MAIN;
+#if BI_OWNER_BENCH
+    if (s==SC_FIL && owner_dv_selected()) { ui_action(A_GROUP_OPEN,PORT_VOICE,0); return; }
+#endif
+    if (!XVTR_ENABLED && s == SC_XVTR) return;
     if (s < 0 || s >= SC_N) return;
     if (!loaded) ui_load();
+    if (ui_cur==SC_FREQ && s!=SC_FREQ && bi_aprs_input) {
+        bi_aprs_input=0;
+        /* Do not leave an APRS keypad on the return stack as a VFO keypad. */
+        if (s!=SC_CHOICE && sp && stack[sp-1]==SC_CHOICE) ui_action(A_BACK,0,0);
+    }
+    if ((ui_cur==SC_CHOICE || ui_cur==SC_EDIT || ui_cur==SC_KBD) &&
+        s!=ui_cur && s!=SC_KBD && !bi_aprs_input) {
+        /* Cancel pops the editor. A direct shortcut still needs its destination. */
+        if (bi_cancel_preview() && s == ui_cur) return;
+    }
     if (rad_mpop && s != ui_cur) rad_mpop_close();                 /* v24: the MULTI pop-up belongs to the screen it opened on */
+    if(av_active() && s!=ui_cur)av_close();
     int from_dg = ui_cur;                                           /* (M3) */
     if (s != ui_cur) {
         if (s == ui_home || s == SC_SCOPE) sp = 0;                  /* (home and SCOPE: nothing to go back to) */
-        else if (sp < 4 && ui_cur != s) stack[sp++] = ui_cur;
+        else if (sp < 6 && ui_cur != s &&
+                 !((ui_cur==SC_DIGI || ui_cur==SC_DGIMG) && (s==SC_DIGI || s==SC_DGIMG))) {
+            /* Text and image decoders share one navigation level. */
+            positions[sp]=(struct nav_state){rad_menu_page,set_grp,rad_sel,rad_fn_page,ui_home,owner_rx_tab};
+            stack[sp++]=ui_cur;
+        }
     }
     {
         int from = ui_cur, menu_from = from == SC_MENU || from == SC_GROUP || from == SC_EDIT || from == SC_XVTR || from == SC_CHOICE || from == SC_KBD;
         int menu_to = s == SC_MENU || s == SC_GROUP || s == SC_EDIT || s == SC_XVTR || s == SC_CHOICE || s == SC_KBD;
         ui_cur = s;
+        if (s==SC_EDIT) editor_geometry();
+        if (s==SC_CHOICE || s==SC_KBD) form_geometry(s);
         if (s == SC_GROUP && from == SC_MENU) { rad_sel = 0; rad_menu_page = 0; }
-        if (s == SC_MENU) { rad_sel = from == SC_GROUP && set_grp < set_ngroups() ? set_grp : 0; rad_menu_page = 0; }
-        if (menu_from && !menu_to && set_dirty) {                   /* leaving the menu: the changed settings to RADIO.CFG */
+        if (s == SC_MENU) { rad_sel = from == SC_GROUP && bi_menu_index(set_grp) >= 0 ? set_grp : 0; rad_menu_page = bi_menu_index(rad_sel)/BI_MENU_ROWS; }
+        if (menu_from && !menu_to && set_dirty) {                   /* leaving the menu: flush pending edits to the owner store */
             char why[64];
             if (set_save(why, sizeof why)) rad_say("settings NOT kept: %s", why); else rad_say("settings saved");
         }
@@ -282,9 +454,20 @@ void ui_go(int s)
     if (from_dg != s) { motion_screen(from_dg, s); gnssv_screen(from_dg, s); }   /* 20261220: the MOTION / GPS screens hold the accelerometer / the receiver (motion.c, gnssview.c) */
     rad_view = s == SC_SCOPE;
     rad_overlay = s == SC_BAND ? 1 : s == SC_MENU ? 2 : s == SC_FREQ ? 3 : s == SC_XVTR ? 4 : s == SC_GROUP ? 5 : s == SC_EDIT ? 6 : s == SC_CHOICE ? 7 : s == SC_FUNC ? 8 : s == SC_KBD ? 9 : s == SC_MODE ? 10 : s == SC_FIL ? 11 : s == SC_DGMODE || s == SC_DGSUB ? 12 : s == SC_PMR ? 13 : 0;   /* (v24: FUNCTION 8: the dial does not tune there; v04: the keyboard 9) */
-    if (s == SC_FUNC) rad_sel = 0;
-    if (s == SC_BAND) { int c = xvtr_band_cur(); rad_sel = c >= 0 ? c : 0; }   /* (20261218v30: an active TRV band = its tile) */
+    if (s == SC_FUNC) { rad_fn_page=0; rad_sel=0; }
+    if (s == SC_BAND) {
+        int c=xvtr_band_cur(), r=owner_rx_index(rad_hz);
+        owner_rx_tab=!ui_scr[s].sd && c<0 && r>=0;
+        rad_sel=owner_rx_tab?r:c>=0?c:0;
+    }
     if (s == SC_MODE) { rad_sel = 0; for (int i = 0; i < MIF_NMODES; i++) if (sheet_mode[i] == rad_mode) rad_sel = i; }
+#if BI_OWNER_BENCH
+    if (s==SC_MODE && !ui_scr[s].sd) {
+        int i=mode_current();
+        rad_sel=i<0?0:i;
+    } else if (s==SC_MODE && owner_dv_selected())
+        for (int i=0;i<MIF_NMODES;i++) if (sheet_mode[i]==MIF_DV) rad_sel=i;
+#endif
     if (s == SC_FIL) rad_sel = rad_fil >= 1 && rad_fil <= 3 ? rad_fil - 1 : 1;
     if (s == SC_DGMODE) rad_sel = dgv_mode_index();
     if (s == SC_DGSUB) rad_sel = dgv_sub_index();                       /* (v27: the Q65 period / submode in use) */                     /* (20261218: the decoder in use) */
@@ -303,7 +486,7 @@ static uint32_t ent_hz(uint32_t unit)       /* the typed number x unit, 0 = noth
         else v = v * 10 + (uint64_t)(ent[i] - '0');
     }
     v = v * unit + frac * unit / div;
-    return v > 470000000u ? 0 : (uint32_t)v;
+    return v > MIF_F_MAX ? 0 : (uint32_t)v;
 }
 #define xv ui_xv                            /* (the profiles live in m_settings.c) */
 #define xv_cur ui_xv_cur
@@ -328,7 +511,7 @@ int rad_fil_edges(int mode, int fil, int *lo, int *hi)
 {
     static const int16_t ssb[3][2] = { { 0, 3000 }, { 300, 2700 }, { 600, 2400 } }, rtty[3][2] = { { 1000, 3400 }, { 1960, 2460 }, { 2085, 2335 } };
     static const int16_t cw[3] = { 1200, 500, 250 }, am[3] = { 4500, 3000, 1500 }, fm[3] = { 7500, 5000, 3500 };
-    int f = (fil >= 1 && fil <= 3 ? fil : 2) - 1, p = app_cwset.pitch >= 200 && app_cwset.pitch <= 1500 ? app_cwset.pitch : 600;
+    int f = (fil >= 1 && fil <= 3 ? fil : 2) - 1, p = 600; /* rtcore RX pitch, distinct from the adjustable keyer side tone */
     switch (mode) {
     case MIF_LSB: case MIF_USB: case MIF_USBD: *lo = ssb[f][0]; *hi = ssb[f][1]; return 1;
     case MIF_CW: case MIF_CWR: if (!f) { *lo = 300; *hi = 1500; } else { *lo = p - cw[f] / 2; *hi = p + cw[f] / 2; } return 1;
@@ -338,9 +521,31 @@ int rad_fil_edges(int mode, int fil, int *lo, int *hi)
     default: *lo = *hi = 0; return 0;
     }
 }
-int rad_fil_hz(void)                        /* the pass band's width */
+int rad_pass_edges(int *lo,int *hi)
+{
+    if(!rad_fil_edges(rad_mode,rad_fil,lo,hi)) return 0;
+    if ((rad_width || rad_shift) && rad_mode!=MIF_FM && rad_mode!=MIF_DV) {
+        int w=rad_width?rad_width:*hi-*lo, s=rad_shift;
+        pbt45_edges((*lo+*hi)/2,rad_mode==MIF_AM,&w,&s,lo,hi);
+    }
+    return 1;
+}
+/* CH is nominal spacing, never the analogue FIL or a measured -3 dB
+ * width. Decode uses the independent IQ2 stream and protocol filters.
+ * Keep the analogue VFO/filter intact, including across a saved session. */
+static int dv_channel(void)
+{
+#if BI_OWNER_BENCH
+    int m=owner_dv_selected();
+    if (m) return (m==VDS || m==VNX)?6250:12500;
+#endif
+    return 0;
+}
+int rad_fil_hz(void)                        /* display span of the pass band or selected digital channel */
 {
     int lo, hi;
+    int channel=dv_channel();
+    if (channel) return channel;
     if (rad_width) return rad_width;
     rad_fil_edges(rad_mode, rad_fil, &lo, &hi);
     return hi - lo;
@@ -350,6 +555,7 @@ static void width_text(int w, char *o, int cap)     /* "2.4k", "500", "15k" (a c
     if (w <= 0) snprintf_(o, cap, "--");
     else if (w < 1000) snprintf_(o, cap, "%d", w);
     else if (w >= 10000 && w % 1000 == 0) snprintf_(o, cap, "%dk", w / 1000);
+    else if (w % 100) snprintf_(o, cap, "%d.%02dk", w / 1000, w % 1000 / 10);
     else snprintf_(o, cap, "%d.%dk", w / 1000, w % 1000 / 100);
 }
 static void tick_text(int i, char *o, int cap)      /* the 3D scale's labels 0..4 (left edge .. right edge): MHz below 1 GHz, offsets from it */
@@ -365,7 +571,7 @@ static void tick_text(int i, char *o, int cap)      /* the 3D scale's labels 0..
         return;
     }
     f = (uint64_t)((int64_t)f + off);
-    if (f % 1000u >= 100u) snprintf_(o, cap, "%u.%03u%u", (unsigned)(f / 1000000u), (unsigned)(f / 1000u % 1000u), (unsigned)(f % 1000u / 100u));
+    if (spn%4000 || f % 1000u >= 100u) snprintf_(o, cap, "%u.%03u%u", (unsigned)(f / 1000000u), (unsigned)(f / 1000u % 1000u), (unsigned)(f % 1000u / 100u));
     else snprintf_(o, cap, "%u.%03u", (unsigned)(f / 1000000u), (unsigned)(f / 1000u % 1000u));
 }
 #define span_hz_of rad_span_hz
@@ -376,10 +582,20 @@ int ui_bind_text(int b, int arg, char *o, int cap)
     static const char agcc[4] = { 'O', 'F', 'M', 'S' };
     uint32_t e;
     o[0] = 0;
+    if ((b==B_FILW || b==B_FILTER) && dv_channel()) {
+        snprintf_(o,cap,"%s",dv_channel()==6250?"CH 6.25k":"CH 12.5k");
+        return 0;
+    }
     switch (b) {
+#if BI_OWNER_BENCH
+    case B_MODE:
+        if (owner_dv_selected() && !fdvw_running()) { snprintf_(o,cap,"%s",owner_dv_name());return 0; }
+        snprintf_(o,cap,"%s",fdvw_running()?"FDV":rad_mname[rad_mode]);return 0;
+#else
     case B_MODE: snprintf_(o, cap, "%s", fdvw_running() ? "FDV" : rad_mname[rad_mode]); return 0;   /* (20261218: FreeDV on USB = "FDV") */      /* (20261218: also while the receiver is not running - the chip always shows its value) */
+#endif
     case B_MODE_SUB: snprintf_(o, cap, "%s . FIL%d", rad_mname[rad_other.mode], rad_other.fil); return 0;
-    case B_FILTER: if (rad_on) { int w = rad_fil_hz(); snprintf_(o, cap, "FIL%d %d.%dk", rad_fil, w / 1000, w % 1000 / 100); } return 0;
+    case B_FILTER: if (rad_on) { char wt[16]; width_text(rad_fil_hz(),wt,sizeof wt); snprintf_(o, cap, "FIL%d %s", rad_fil, wt); } return 0;
     case B_FIL_SUB: snprintf_(o, cap, "FIL%d", rad_other.fil); return 0;
     case B_AGC: if (rad_on) snprintf_(o, cap, "AGC-%c", agcc[rad_agc & 3]); return rad_agc == 0;
     case B_PAMP: if (rad_on) snprintf_(o, cap, "%s%s", rfp_preamp() == 2 ? "P.AMP2" : rfp_preamp() ? "P.AMP1" : rfp_att() ? "" : "P.AMP-", rfp_att() ? (rfp_preamp() ? " ATT" : "ATT") : "");   /* (20261220 v70: P.AMP2) */
@@ -391,9 +607,12 @@ int ui_bind_text(int b, int arg, char *o, int cap)
         int k = rad_pop_kind, lvl = 0;
         if (b == B_POP_NAME) { snprintf_(o, cap, "%s", nm[k < 0 || k > 5 ? 0 : k]); return 0; }
         switch (k) {
-        case 1: snprintf_(o, cap, "%d", rad_af); lvl = rad_af * 1000 / (rad_aflimit ? rad_aflimit : 255); break;
-        case 2: snprintf_(o, cap, "%d", rad_rf); lvl = rad_rf * 1000 / 255; break;
-        case 3: snprintf_(o, cap, "%d", rad_sql); lvl = rad_sql * 1000 / 255; break;
+        case 1: case 2: case 3: {
+            int pct=rad_percent(k==1?rad_af:k==2?rad_rf:rad_sql);
+            snprintf_(o,cap,"%d%%",pct);
+            lvl=pct*10;  /* share the numeric scale even with an AF ceiling */
+            break;
+        }
         case 4: snprintf_(o, cap, "%s%d Hz", rad_shift > 0 ? "+" : "", rad_shift); lvl = (rad_shift + 1200) * 1000 / 2400; break;
         case 5: { int wd = rad_fil_hz(); if (rad_width) snprintf_(o, cap, "%d Hz", wd); else snprintf_(o, cap, "FIL %d Hz", wd); lvl = wd * 1000 / (rad_mode == MIF_AM ? 9000 : rad_mode == MIF_FM ? 15000 : 3600); } break;
         default: break;
@@ -403,7 +622,9 @@ int ui_bind_text(int b, int arg, char *o, int cap)
         return lvl < 0 ? 0 : lvl > 1000 ? 1000 : lvl; }
     case B_KNOB:                                                    /* the AF/RF/SQL knob: what it sets now and its value; lit 3 s after use */
         if (!rad_on) return 0;
-        if (rad_kfn == RAD_KF_RF) snprintf_(o, cap, "RF %d", rad_rf); else if (rad_kfn == RAD_KF_SQL) snprintf_(o, cap, "SQL %d", rad_sql); else snprintf_(o, cap, "AF %d", rad_af);
+        if (rad_kfn == RAD_KF_RF) snprintf_(o,cap,"RF %d%%",rad_percent(rad_rf));
+        else if (rad_kfn == RAD_KF_SQL) snprintf_(o,cap,"SQL %d%%",rad_percent(rad_sql));
+        else snprintf_(o,cap,"AF %d%%",rad_percent(rad_af));
         return rad_knob_t && ms_now() - rad_knob_t < 3000u;
     case B_VDPA: { int v = power_vd_mv(); if (v >= 0) snprintf_(o, cap, "Vd %d.%dV", v / 1000, v % 1000 / 100); else snprintf_(o, cap, "Vd --"); } return 0;
     case B_IIN: {                                                   /* the charger's input current, 50 mA steps; the battery's, coarse */
@@ -453,7 +674,10 @@ int ui_bind_text(int b, int arg, char *o, int cap)
         return 0;
     case B_PAGE: { int n = rad_menu_count(); snprintf_(o, cap, "page %d / %d", rad_menu_page + 1, (n + 4) / 5); } return 0;
     case B_ENTRY: snprintf_(o, cap, "%s_", ent); return ent_n;
-    case B_ENTRY_TUNE: { uint64_t f = xvtr_act >= 0 ? ent_hz64(1000000u) : ent_hz(1000000u); if (f) rad_freq_text64(f, o, cap); else snprintf_(o, cap, "-"); } return 0;   /* (20261218v30: the RF on a TRV band) */
+    case B_ENTRY_TUNE: { uint64_t f = xvtr_act >= 0 && !bi_aprs_input ? ent_hz64(1000000u) : ent_hz(1000000u); if (f) {
+        uint32_t khz=(uint32_t)(f/1000u);
+        snprintf_(o,cap,"%u.%03u.%03u",khz/1000u,khz%1000u,(uint32_t)(f%1000u));
+    } else snprintf_(o, cap, "-"); } return 0;   /* (20261218v30: the RF on a TRV band) */
     case B_XVTR_N: snprintf_(o, cap, "PROFILE %d", xv_cur + 1); return 0;
     case B_XVTR_NAME: snprintf_(o, cap, "%s", xv[xv_cur].name); return 0;
     case B_XVTR_RF: khz_text(xv[xv_cur].rf_khz, o, cap); return 0;  /* (20261218v30: the RF the IF stands for; no RF range) */
@@ -515,16 +739,30 @@ int ui_bind_text(int b, int arg, char *o, int cap)
         if (pct < 0) snprintf_(o, cap, "--%%%s", chg == 1 ? "+" : ""); else snprintf_(o, cap, "%d%%%s", pct, chg == 1 ? "+" : "");   /* ("+": charging, drawn in the glyph) */
         return pk == 1 ? 0 : pct < 0 ? -2 : pct; }   /* (-2: a pack, level not known: no glyph) */
     case B_SCOPE_TICK: tick_text(arg, o, cap); return 0;
-    case B_MODETILE:                                                                          /* "CW|600 Hz pitch"; state 1 in use, 2 selected */
-        if (arg == MIF_NMODES) { snprintf_(o, cap, "PMR|446 MHz, 16 ch"); return arg == rad_sel ? 2 : 0; }   /* 20261218: the PMR446 screen (pmr.c) */
-        if (arg == MIF_NMODES + 1) { snprintf_(o, cap, "METER|analog meter"); return sp && stack[sp - 1] == SC_METER ? 1 : arg == rad_sel ? 2 : 0; }   /* 20261222v95: the METER screen (in use: the sheet opened from it) */
+    case B_MODETILE:
+#if BI_OWNER_BENCH
+        if (ui_cur==SC_MODE && !ui_scr[SC_MODE].sd) {
+            if ((unsigned)arg>=OWNER_MODE_N) return 0;
+            snprintf_(o,cap,"%s",arg<MODE_VOICE ? rad_mname[compact_mode[arg]] : compact_extra[arg-MODE_VOICE]);
+            return arg==mode_current()?1:arg==rad_sel?2:0;
+        }
+#endif
+        if (arg==MIF_NMODES+1 || arg==MIF_NMODES+2) {
+            snprintf_(o,cap,"%s",arg==MIF_NMODES+1 ? "FT8/4" : "DIGI");
+            return arg==rad_sel?2:0;
+        }
+        if (arg == MIF_NMODES) { snprintf_(o, cap, "PMR"); return arg == rad_sel ? 2 : 0; }   /* 20261218: the PMR446 screen (pmr.c) */
         if (arg < 0 || arg >= MIF_NMODES) return 0;
         {
             int m = sheet_mode[arg];
-            if (m == MIF_CW || m == MIF_CWR) snprintf_(o, cap, "%s|%d Hz pitch", rad_mname[m], app_cwset.pitch ? app_cwset.pitch : 600);
-            else if (m == MIF_RTTY || m == MIF_RTTYR) snprintf_(o, cap, "%s|170 Hz shift", rad_mname[m]);   /* (rtcore/rx.c RTTY_SHIFT) */
-            else if (m == MIF_USBD) snprintf_(o, cap, "%s|USB audio", rad_mname[m]);              /* (20261218: the data mode: modulation from the USB audio codec) */
-            else snprintf_(o, cap, "%s", rad_mname[m]);
+#if BI_OWNER_BENCH
+            if (m==MIF_DV) {
+                snprintf_(o,cap,"%s|%s",owner_dv_selected()?owner_dv_name():"DV",bi_zh?"数字语音":"Voice");
+                return owner_dv_selected()?1:arg==rad_sel?2:0;
+            }
+            if (m==MIF_FM && owner_dv_selected()) { snprintf_(o,cap,"FM"); return arg==rad_sel?2:0; }
+#endif
+            snprintf_(o,cap,"%s",rad_mname[m]);
             return m == rad_mode ? 1 : arg == rad_sel ? 2 : 0;
         }
     case B_FILTILE: {                                                                         /* "2.4k|300 - 2700 Hz"; state 1 in use, 2 selected */
@@ -550,7 +788,13 @@ int ui_bind_text(int b, int arg, char *o, int cap)
         dg_rds_line(arg, o, cap);
         return st;
     }
-    case B_BANDSHEET:                                                                         /* "40m|7.074 USB"; state 1 in use, 2 selected */
+    case B_BANDSHEET:
+        if (owner_rx_tab && ui_cur==SC_BAND && (unsigned)arg<15) {
+            const struct owner_rx_band *p=owner_rx_bands+arg;
+            uint32_t f=owner_rx_last(arg);
+            snprintf_(o,cap,"%s|%u.%03u %s",bi_zh?p->zh:p->en,f/1000000u,f/1000u%1000u,rad_mname[p->mode]);
+            return arg==owner_rx_index(rad_hz) && rad_band_of(rad_hz)<0 ? 1 : arg==rad_sel ? 2 : 0;
+        }
         if (arg >= 0 && arg < RAD_NBAND) {
             const struct rad_vfo *v = &rad_stack[arg][rad_stack_pos[arg]];
             uint32_t f = v->hz ? v->hz : rad_bands[arg].def;
@@ -608,8 +852,18 @@ int ui_bind_text(int b, int arg, char *o, int cap)
 
 /* ---------------------------------------------------------------- v24: the FUNCTION tiles (FUNC.LAY: fn.tile:N / fn.go:N; MULTI turns
  * select, push runs the selected one): "NAME|state", returns 1 when the function is on */
+/* FM puts APRS and AUTO BCN on the original two first-page cells.
+ * The two displaced functions move to the same cells on page 2. */
+int owner_fn_id(int slot)
+{
+    if (ui_scr[SC_FUNC].sd) return slot;
+    int swap = rad_mode==MIF_FM && (slot==3 || slot==4);
+    return slot+((rad_fn_page!=swap)?RAD_FN_N:0);
+}
 static int fn_tile(int i, char *o, int cap)
 {
+    if ((unsigned)i>=RAD_FN_N) { o[0]=0;return 0; }
+    i=owner_fn_id(i);
     static const char agcn[4][5] = { "OFF", "FAST", "MID", "SLOW" };
     switch (i) {
     case 0: snprintf_(o, cap, "P.AMP|%s", rfp_preamp() ? "ON" : "OFF"); return rfp_preamp() != 0;
@@ -617,19 +871,57 @@ static int fn_tile(int i, char *o, int cap)
     case 2: snprintf_(o, cap, "NB|%s", rad_nb ? "ON" : "OFF"); return rad_nb;
     case 3: snprintf_(o, cap, "NR|%s", rad_nr ? "ON" : "OFF"); return rad_nr;
     case 4: snprintf_(o, cap, "AGC|%s", agcn[rad_agc & 3]); return 0;
-    case 5: { int w = rad_fil_hz(); snprintf_(o, cap, "FILTER|FIL%d %d.%dk", rad_fil, w / 1000, w % 1000 / 100); } return 0;
+    case 5:
+#if BI_OWNER_BENCH
+        if (dv_channel()) { snprintf_(o,cap,"%s|%s",owner_dv_name(),dv_channel()==6250?"CH 6.25k":"CH 12.5k");return 0; }
+#endif
+        { char wt[16]; width_text(rad_fil_hz(),wt,sizeof wt); snprintf_(o, cap, "FILTER|FIL%d %s", rad_fil, wt); } return 0;
     case 6: snprintf_(o, cap, "MUTE|%s", rad_muted ? "ON" : "OFF"); return rad_muted;
     case 7: snprintf_(o, cap, "VFO A/B|now %c", rad_vfo ? 'B' : 'A'); return 0;
     case 8: snprintf_(o, cap, "SCOPE|%s", rad_scope3d ? "3D" : "2D"); return 0;
     case 9: snprintf_(o, cap, "EQ|TX %s|RX %s", rad_eq_on[0] ? "on" : "off", rad_eq_on[1] ? "on" : "off"); return 0;
+    case 10: snprintf_(o,cap,"MAP"); return 0;
+    case 11: snprintf_(o,cap,"RX LIST"); return 0;
+    case 12: snprintf_(o,cap,"ATV"); return 0;
+    case 13: {
+        int on=aprs_m_get(0);
+        snprintf_(o,cap,"APRS|%s",on?(bi_zh?"仅接收":"RX Only"):"OFF");
+        return on;
+    }
+    case 14: snprintf_(o,cap,"%s|%s",bi_zh?"自动信标":"AUTO BCN",bi_zh?"禁发":"TX OFF"); return 0;
+    case 15: snprintf_(o,cap,"FT8/4"); return 0;
+    case 16: snprintf_(o,cap,"SSTV"); return 0;
+    case 17: snprintf_(o,cap,"CW|DECODE"); return 0;
+    case 18: snprintf_(o,cap,"CW|SKIMMER"); return 0;
+    case 19: snprintf_(o,cap,"Decode"); return 0;
     default: o[0] = 0; return 0;
     }
 }
 void rad_fn_go(int i)
 {
     static const uint8_t act[RAD_FN_N] = { A_PRE, A_ATT, A_NB, A_NR, A_AGC_NEXT, A_FIL_NEXT, A_MUTE, A_VFO_SWAP, A_SCOPE3D, A_GROUP_OPEN };
+    if (ui_cur==SC_FUNC && !ui_scr[SC_FUNC].sd && (i==10 || i==11)) {
+        rad_sel=i;
+        if(i==11)aprsv_open(1);
+        else if(rad_fn_page)owner_pmr_open();
+        else rad_quick_open();
+        return;
+    }
     if (i < 0 || i >= RAD_FN_N) return;
     rad_sel = i;
+    i=owner_fn_id(i);
+    switch (i) {
+    case 10: aprsv_open(5);return;
+    case 11: aprsv_open(2);return;
+    case 12: av_open();return;
+    case 13: aprsv_open(3);return;
+    case 14: aprsv_open(4);return;
+    case 15: owner_ft_open(0);return;
+    case 16: owner_sstv_open();return;
+    case 17: cwv_open(0);return;
+    case 18: cwv_open(1);return;
+    case 19: ui_go(SC_DGMODE);return;
+    }
     ui_action(act[i], i == 9 ? 10 : 0, 0);                          /* (9: MENU > Equalizer = group 10) */
 }
 
@@ -638,36 +930,86 @@ const char *ui_na_text = "This";            /* A_NA: what is not available (the 
 int ui_action(int a, int arg, int is_long)
 {
     (void)is_long;
+    if (bi_aprs_input==2 && (a==A_ENTRY_DIGIT || a==A_ENTRY_DOT || a==A_ENTRY_CLR || a==A_ENTRY_DEL)) bi_aprs_input=1;
     switch (a) {                                                    /* the ones that need no receiver */
     case A_NONE: return 0;
     case A_MENU: ui_go(SC_MENU); return 1;
     case A_SCREEN: if (rad_on || (arg != SC_BAND && arg != SC_SCOPE)) { ui_go(arg); return 1; } break;   /* (BAND / SCOPE: receiver first) */
     case A_BACK: {                                                  /* (a home screen on the stack is the one chosen NOW: the menu may have changed it) */
+        if (cwv_exit() || owner_digi_back() || aprsv_back()) return 1;
         if (ui_cur == SC_KBD && set_editing()) { set_edit_cancel(); return 1; }   /* (v04: EXIT / BACK on the keyboard = CANCEL) */
         if (set_group_back()) return 1;                             /* 20261216v05: MENU > Bluetooth > Headset -> MENU > Bluetooth */
         int to = sp ? stack[--sp] : ui_home;
-        if (ui_is_home(to) && to != SC_METER) to = ui_home;         /* (20261222v95: METER opened from the MODE sheet stays the screen to go back to) */
-        ui_go(to); if (sp) sp--; return 1; }
+        struct nav_state pos=positions[sp];
+        /* EXIT returns to the precise M.SCOPE view that opened the panel.
+         * Honour an explicit change of the startup view made in Display. */
+        if (ui_is_home(to) && ui_home!=pos.home) to=ui_home;
+        int from=ui_cur;
+        ui_go(to); if (sp) sp--;
+        if (to==SC_BAND) { owner_rx_tab=pos.rx; rad_sel=pos.selection; }
+        if (to==SC_FUNC) { rad_fn_page=pos.fn; rad_sel=pos.selection; }
+        if (to==SC_GROUP && (from==SC_MOTION || from==SC_GPS || from==SC_MAP || from==SC_APRS || from==SC_DIGI || from==SC_DGIMG)) {
+            set_grp=pos.group;
+            rad_menu_page=pos.page; rad_sel=pos.selection;
+        }
+        if (to==SC_MENU && bi_menu_index(pos.selection)>=0) bi_menu_pick(bi_menu_index(pos.selection));
+        return 1; }
     case A_TX: rad_tx_pressed(); return 1;
     case A_TUNE: rad_tune_pressed(); return 1;                      /* v12 */
     case A_NA: rad_say("%s not available yet", ui_na_text); return 1;
     case A_RADIO: if (rad_on) rad_ui_stop(); else rad_ui_start(); return 1;
-    case A_THEME_NEXT: ui_theme_set((rad_theme + 1) % 4); rad_backlight(rad_night ? 10 : 60); return 1;
-    case A_HOME_NEXT: ui_home = ui_home == SC_MAIN ? SC_ANALOG : ui_home == SC_ANALOG ? SC_DUAL : ui_home == SC_DUAL ? SC_METER : SC_MAIN; ui_go(ui_home); return 1;   /* (20261222v95: + METER) */
+    case A_THEME_NEXT: ui_theme_set(ui_color_id((ui_color_row()+1)%UI_COLOR_COUNT)); return 1;
+    case A_HOME_NEXT: ui_home = ui_home == SC_MAIN ? SC_ANALOG : ui_home == SC_ANALOG ? SC_DUAL : SC_MAIN; ui_go(ui_home); return 1;
     case A_METER_PEAK: am_peak_on = !am_peak_on; set_dirty = 1; rad_say("peak needle %s", am_peak_on ? "on" : "off"); rad_view_meter_reset(); rad_ui_mark(); return 1;   /* 20261222v95 */
     case A_MENU_PREV: case A_MENU_NEXT: {
-        int pages = (rad_menu_count() + 4) / 5;
+        if (ui_cur == SC_MENU) { bi_menu_flip(a==A_MENU_NEXT?1:-1); return 1; }
+        if (bi_update_page()) { if (a == A_MENU_PREV) bi_cancel_task(); return 1; }
+        int rows=owner_list_rows();
+        int pages=(rad_menu_count()+rows-1)/rows;
+        if (!pages) return 1;
         rad_menu_page = (rad_menu_page + (a == A_MENU_NEXT ? 1 : pages - 1)) % pages;
+        if (ui_cur == SC_GROUP) rad_sel = rad_menu_page * rows;
         rad_ui_mark(); return 1; }
     case A_XVTR_PREV: xv_cur = (xv_cur + 3) % 4; rad_ui_mark(); return 1;
     case A_XVTR_NEXT: xv_cur = (xv_cur + 1) % 4; rad_ui_mark(); return 1;
-    case A_FREQ_ENTRY: ent_n = 0; ent[0] = 0; ui_go(SC_FREQ); return 1;
-    case A_GROUP_OPEN: set_grp = arg < 0 || arg >= set_ngroups() ? 0 : arg; ui_go(SC_GROUP); return 1;
+    case A_FREQ_ENTRY:
+        bi_aprs_input=arg==1 && bi_aprs_choice();
+        ent_n=0; ent[0]=0;
+        ui_go(SC_FREQ); return 1;
+    case A_GROUP_OPEN:
+        if (bi_menu_index(arg)<0) return 1;
+        if (ui_cur==SC_MENU) rad_sel=arg;
+        if (arg==9 && ui_cur==SC_MENU && (rad_mode==MIF_CW || rad_mode==MIF_CWR)) { cwv_open(2);return 1; }
+        if (arg==PORT_FT) owner_ft_load();
+        if (arg==PORT_PICTURE) { owner_picture_open();return 1; }
+        if (arg==PORT_DIGI) { ui_go(SC_DGMODE);return 1; }
+        if (arg==PORT_CW || arg==PORT_SKIMMER) { cwv_open(arg==PORT_SKIMMER);return 1; }
+        if (arg==PORT_MAP) { aprsv_open(5);return 1; }
+        set_grp=arg; ui_go(SC_GROUP);rad_sel=rad_menu_page=0; return 1;
+    case A_FN_PAGE:
+        if (ui_cur==SC_FUNC && (unsigned)arg<2) {rad_fn_page=arg;rad_sel=0;rad_ui_fresh();}
+        return 1;
     case A_FUNC: if (ui_cur == SC_FUNC) ui_action(A_BACK, 0, 0); else ui_go(SC_FUNC); return 1;   /* v24: FUNCTION again = back */
     case A_QUICK: rad_quick_open(); return 1;                       /* v24 */
     case A_MPOP: rad_mpop_push(); return 1;                         /* v24: the MULTI push */
     case A_FN_GO: rad_fn_go(arg); return 1;                         /* v24: a FUNCTION tile */
-    case A_DG_MODE: case A_DG_BAND: case A_DG_CLR: case A_DG_TIME: case A_DG_SET: case A_DG_SUB: case A_DG_PAGE: return dgv_action(a, arg);     /* M3: the DIGI screen (dgview.c) */
+    case A_DG_SET:
+        /* The extra tile opens an RX overlay. Never pass it to the decoder enum. */
+        if(ui_cur==SC_DGMODE && !ui_scr[SC_DGMODE].sd &&
+           (unsigned)arg<DGV_PAGE && arg+rad_sel/DGV_PAGE*DGV_PAGE==DG_NMODES-DG_FT8) {
+            rad_sel=DG_NMODES-DG_FT8;
+            av_open(); return 1;
+        }
+        if (ui_cur==SC_DGMODE && sp && stack[sp-1]!=SC_DIGI && stack[sp-1]!=SC_DGIMG) {
+            int index=arg+rad_sel/DGV_PAGE*DGV_PAGE;
+            if (index>=0 && index<dgv_ntiles()) {
+                ui_action(A_BACK,0,0);
+                owner_digi_open(DG_FT8+index);
+            }
+            return 1;
+        }
+        return dgv_action(a,arg);
+    case A_DG_MODE: case A_DG_BAND: case A_DG_CLR: case A_DG_TIME: case A_DG_SUB: case A_DG_PAGE: return dgv_action(a, arg);     /* M3: the DIGI screen (dgview.c) */
     case A_DATV_SR: case A_DATV_FEC: case A_DATV_INFO: return datv_action(a, arg);    /* 20261219: the DATV screen (datvview.c) */
     case A_FDV: return fdvw_action(a, arg);                         /* 20261218: FreeDV (fdview.c) */
     case A_APRS: return aprsv_action(a, arg);                        /* 20261218: the APRS / MAP screens (aprsview.c) */
@@ -678,13 +1020,24 @@ int ui_action(int a, int arg, int is_long)
     case A_EDIT_RIGHT: set_edit_cursor(1); rad_ui_mark(); return 1;
     case A_EDIT_OK: set_edit_ok(); return 1;
     case A_EDIT_CANCEL: set_edit_cancel(); return 1;
-    case A_XVTR_EDIT: set_xvtr_open(arg); return 1;
+    case A_XVTR_EDIT: if (XVTR_ENABLED) set_xvtr_open(arg); return 1;
     case A_SCOPE_SPEED: {                                          /* the shown view's history speed: 20 -> 10 -> .. -> 0.5 -> 20 */
         int *spd = rad_scope3d ? &rad_3d_speed : &rad_wf_speed;
         *spd = (*spd + 1) % 6; set_dirty = 1;
         rad_say("%s speed %s lines", rad_scope3d ? "3D" : "waterfall", rad_speed_text(*spd)); rad_ui_mark(); }
         return 1;
-    case A_CFG_SAVE: { char why[64]; if (set_save(why, sizeof why)) rad_say("not saved: %s", why); else rad_say("settings saved"); rad_ui_mark(); } return 1;
+    case A_LANGUAGE: bi_switch(); return 1;
+    case A_CFG_SAVE: { char why[64]; if (bi_update_page()) return 1; if (set_save(why, sizeof why)) rad_say("not saved: %s", why); else bi_request_save(); rad_ui_mark(); } return 1;
+    case A_ENTRY_UNIT: case A_ENTRY_ENTER:
+        if (!bi_aprs_input) break;
+        /* Save the FM target only. QSY is an independent operator action. */
+        if (!bi_aprs_set_hz(ent_hz(a==A_ENTRY_UNIT && arg>0?(uint32_t)arg:1000000u))) {
+            bi_aprs_input=2; rad_ui_mark(); return 1;
+        }
+        ent_n=0; ent[0]=0;
+        ui_action(A_BACK,0,0);
+        if (bi_aprs_choice()) set_edit_cancel();
+        return 1;
     case A_ENTRY_DIGIT: if (ent_n < 10) { ent[ent_n++] = (char)('0' + (arg % 10)); ent[ent_n] = 0; } rad_ui_mark(); return 1;
     case A_ENTRY_DOT: { int d = 0; for (int i = 0; i < ent_n; i++) d |= ent[i] == '.'; if (!d && ent_n < 10) { ent[ent_n++] = '.'; ent[ent_n] = 0; } } rad_ui_mark(); return 1;
     case A_ENTRY_DEL: if (ent_n) ent[--ent_n] = 0; rad_ui_mark(); return 1;
@@ -695,7 +1048,9 @@ int ui_action(int a, int arg, int is_long)
     switch (a) {
     case A_MODE_NEXT: rad_mode_next(); break;
     case A_MODE_PREV: for (int i = 0; i < 4; i++) rad_mode_next(); break;
-    case A_FIL_NEXT: rad_fil_next(); break;
+    case A_FIL_NEXT:
+        if (dv_channel()) return ui_action(A_GROUP_OPEN,PORT_VOICE,0);
+        rad_fil_next(); break;
     case A_FIL_PREV: rad_fil_next(); rad_fil_next(); break;
     case A_AGC_NEXT: rad_agc_next(); break;
     case A_AGC_OFF: rad_agc_set_off(); break;
@@ -717,11 +1072,31 @@ int ui_action(int a, int arg, int is_long)
     case A_SCOPE3D: rad_scope3d = !rad_scope3d; rad_say("scope %s", rad_scope3d ? "3D waterfall" : "2D spectrum + waterfall"); break;
     case A_SPAN_NEXT: rad_span_next(); break;
     case A_REF_NEXT: rad_scope_ref = rad_scope_ref >= 20 ? -10 : rad_scope_ref + 10; rad_say("scope REF %d dB", rad_scope_ref); break;
-    case A_METER_NEXT: rad_meter_sel = (rad_meter_sel + 1) % MT_N; rad_view_meter_reset(); break;
+    case A_METER_NEXT:
+        if ((ui_is_home(ui_cur)||ui_cur==SC_SCOPE) && !ui_scr[ui_cur].sd) {
+            if (!is_long) bi_pair_open();
+            return 1;
+        } else rad_meter_sel=(rad_meter_sel+1)%MT_N;
+        rad_view_meter_reset();break;
     case A_METER_STYLE: rad_meter_style = !rad_meter_style; rad_view_meter_reset(); break;
     case A_METER_SEL: rad_meter_sel = arg % MT_N; rad_view_meter_reset(); break;
     case A_BAND_STACK: rad_band_pick(xvtr_band_cur()); break;
-    case A_BAND_GO: if (arg >= XVTR_BAND0 && !xvtr_ok(arg - XVTR_BAND0)) break; ui_go(ui_home); rad_band_pick(arg); break;   /* (20261218v30: an unused profile: no band) */
+    case A_BAND_TAB:
+        if (ui_cur==SC_BAND && !ui_scr[SC_BAND].sd && (unsigned)arg<2 && owner_rx_tab!=arg) {
+            owner_rx_tab=arg;
+            int i=arg?owner_rx_index(rad_hz):xvtr_band_cur();
+            rad_sel=(unsigned)i<15?i:0;
+            rad_ui_fresh();
+        }
+        return 1;
+    case A_BAND_GO: {
+        int list=ui_cur==SC_BAND && owner_rx_tab;
+        if (!list && arg>=XVTR_BAND0 && !xvtr_ok(arg-XVTR_BAND0)) break;
+        if (ui_cur==SC_BAND) ui_action(A_BACK,0,0);
+        else ui_go(ui_home);
+        if (list) owner_rx_pick(arg); else rad_band_pick(arg);
+        break;
+    }
     case A_SHEET:                                                   /* 20261218: a home screen B sheet (BAND / MODE / FILTER): the same again = closed,
                                                                      * another one = replaces the one shown (the header stays) */
         /* (owner 2026-12-18: the MODE key of every screen opens the MODE sheet: closing a sheet goes back to the screen it was
@@ -729,8 +1104,37 @@ int ui_action(int a, int arg, int is_long)
         if (ui_cur == arg) { ui_action(A_BACK, 0, 0); break; }
         if (ui_sheet(ui_cur)) ui_action(A_BACK, 0, 0);
         ui_go(arg); break;
-    case A_MODE_SET: if (arg == MIF_NMODES) { pmr_action(0, 0); break; }   /* 20261218: tile 11 = PMR (MULTI push on it) */
-                     if (arg == MIF_NMODES + 1) { if (ui_sheet(ui_cur)) ui_action(A_BACK, 0, 0); if (ui_cur != SC_METER) ui_go(SC_METER); break; }   /* 20261222v95: tile 12 = the METER screen (from it: the sheet closed) */
+    case A_MODE_SET:
+#if BI_OWNER_BENCH
+        if (ui_cur==SC_MODE && !ui_scr[SC_MODE].sd) {
+            if (arg==MODE_ATV) { rad_sel=arg; av_open(); return 1; }
+            if ((unsigned)arg>=OWNER_MODE_N || rad_tx_st==2) return 1;
+            if (arg>=MODE_VOICE && arg<MODE_FT8) owner_dv_set(arg-MODE_VOICE+1);
+            else {
+                if (dv_mode) owner_dv_set(VOFF);
+                if (arg<MODE_VOICE) rad_mode_set(compact_mode[arg]);
+            }
+            ui_action(A_BACK,0,0);
+            switch (arg) {
+            case MODE_FT8: case MODE_FT4: owner_ft_open(arg==MODE_FT4); break;
+            case MODE_FDV: ui_go(SC_FDV); break;
+            case MODE_DIGI: ui_go(SC_DGMODE); break;
+            }
+            return 1;
+        }
+        if (arg>=0 && arg<MIF_NMODES && sheet_mode[arg]==MIF_DV) {
+            if (ui_cur==SC_MODE) ui_action(A_BACK,0,0);
+            ui_action(A_GROUP_OPEN,PORT_VOICE,0);
+            return 1;
+        }
+        if (dv_mode && arg>=0 && arg<=MIF_NMODES+2) owner_dv_set(VOFF);
+#endif
+        if (arg==MIF_NMODES+1 || arg==MIF_NMODES+2) {
+            if (ui_cur==SC_MODE) ui_action(A_BACK,0,0);
+            if (arg==MIF_NMODES+1) owner_ft_open(0); else ui_go(SC_DGMODE);
+            return 1;
+        }
+        if (arg == MIF_NMODES) { pmr_action(0, 0); break; }   /* 20261218: tile 11 = PMR (MULTI push on it) */
                      if (arg >= 0 && arg < MIF_NMODES) { rad_mode_set(sheet_mode[arg]); rad_sel = arg; } if (ui_sheet(ui_cur)) ui_action(A_BACK, 0, 0); break;
     case A_FIL_SET: for (int k = 0; k < 3 && (rad_fil != arg || rad_width); k++) rad_fil_next(); if (ui_sheet(ui_cur)) ui_action(A_BACK, 0, 0); break;
     case A_PMR: pmr_action(arg, is_long); break;                    /* 20261218: the PMR446 screen (pmr.c) */
@@ -745,7 +1149,9 @@ int ui_action(int a, int arg, int is_long)
             if (!rf || xvtr_rf_to_if(rf, &f)) { rad_say("%s: IF outside the radio (TRV %s)", ent[0] ? ent : "nothing typed", ui_xv[xvtr_act].name); break; }
         } else f = ent_hz(a == A_ENTRY_UNIT && arg > 0 ? (uint32_t)arg : 1000000u);
         if (!f || rad_set_freq(f)) { if (!f || o705_rx_ok(f) || f > MIF_F_MAX) rad_say("%s: not a frequency of this receiver", ent[0] ? ent : "nothing typed"); break; }   /* (the gap: rad_set_freq said why) */
-        ent_n = 0; ent[0] = 0; ui_go(ui_home);
+        ent_n=0; ent[0]=0;
+        ui_action(A_BACK,0,0);
+        if (ui_sheet(ui_cur)) ui_action(A_BACK,0,0);
         break; }
     default: return 0;
     }
@@ -828,7 +1234,7 @@ void m_ui_cmd(char *arg)
         else dprintf("ui: %s OK, %d widgets", b, tmp.n);
     }
     else if (streq(a, "screen") && find(ui_scr_name, SC_N, b) >= 0) { ui_go(find(ui_scr_name, SC_N, b)); dprintf("ui: screen %s", b); }
-    else if (streq(a, "theme") && find(theme_name, 4, b) >= 0) { ui_theme_set(find(theme_name, 4, b)); dprintf("ui: theme %s", b); }
+    else if (streq(a, "theme") && find(theme_name, TH_N, b) >= 0) { ui_theme_set(find(theme_name, TH_N, b)); dprintf("ui: theme %s", b); }
     else if (streq(a, "home") && (streq(b, "MAIN") || streq(b, "ANALOG") || streq(b, "DUAL"))) { ui_home = find(ui_scr_name, SC_N, b); ui_go(ui_home); dprintf("ui: home %s", b); }
     else if (streq(a, "set") && (streq(b, "sd") || streq(b, "builtin"))) { rad_uiset = streq(b, "sd"); ui_load(); list(); }
     else if (streq(a, "aa") && (streq(b, "on") || streq(b, "off"))) { extern int rad_aa; rad_aa = streq(b, "on"); rad_ui_fresh(); dprintf("ui: anti-aliasing %s", b); }

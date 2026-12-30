@@ -13,13 +13,20 @@ EEP_WRITE_ENABLE ?= 0
 TX_BUILD ?= 1
 TOP   := main.c
 RT    := rtcore/plat.c rtcore/log.c rtcore/boot.c rtcore/fault.c rtcore/power.c rtcore/hmi.c rtcore/sd.c rtcore/sdput.c rtcore/prshim.c rtcore/rtcore.c rtcore/rx.c rtcore/rfpath.c rtcore/cal.c rtcore/images.c rtcore/drvglue.c rtcore/eepcfg.c rtcore/console.c rtcore/usbcon.c rtcore/panel.c rtcore/cw.c rtcore/cw_keyer.c rtcore/tx.c rtcore/tx_tab.c rtcore/tick.c rtcore/dvdsp.c rtcore/ref.c rtcore/mickey.c
-APP   := app/home.c app/gfx.c app/fmt.c app/aa.c app/font.c app/meter.c app/lay.c app/view.c app/input.c app/menu.c app/radio.c
+RT_BI := rtcore/bi_prefs.c rtcore/bi_backup.c rtcore/bi_trust.c
+ifeq ($(BI_FIELD31),1)
+ifneq ($(BI_OWNER):$(BI_TRUST_RELEASE):$(BI_LAN_REPLAY):$(BI_TRUST_TEST):$(BI_FLOW_LAB),1:1:::)
+$(error J140 field update requires the paired release configuration)
+endif
+RT_BI += rtcore/journal.c rtcore/persist.c
+endif
+APP   := app/bi.c app/home.c app/gfx.c app/fmt.c app/aa.c app/font.c app/meter.c app/lay.c app/view.c app/input.c app/menu.c app/radio.c
 API   := api/ring.c api/api.c
 DRV   := ../drivers/refosc.c ../drivers/subcpu.c ../drivers/dspfpga.c ../drivers/ifdsp.c ../drivers/bootimg.c ../drivers/rf_bus.c ../drivers/i2c.c ../drivers/dsp_link_inc.c ../drivers/dsp_aud_inc.c
 SVC   := ../bootloader/core/util.c ../bootloader/core/sdhi.c ../bootloader/core/diskio.c ../bootloader/core/fatfs/ff.c ../bootloader/core/fatfs/ffunicode.c ../bootloader/core/sha256.c ../installer/inflate.c
 PRB   := ../probes/common/lcd.c ../probes/common/rails.c ../probes/panel/touch.c
 # M3 (docs/M3_PLAN.md WP0): IQ stream, UTC, MMU (soft-float rtcore); main/firmware/dg glue + main/digi/ library built softfp + NEON (rules at the end)
-RT    += rtcore/iq.c rtcore/iqw.c rtcore/datv.c rtcore/utc.c rtcore/mmu.c
+RT    += rtcore/iq.c rtcore/iqw.c rtcore/atv625.c rtcore/datv.c rtcore/utc.c rtcore/mmu.c
 # 20261219 (docs/DATV_VIDEO.md): the DATV picture player + the deflate decoder of the video module (main/h264/h264.mk: the module, the coroutine)
 RT    += rtcore/vplay.c   # (20261220: the decoder is module H264 - its own deflate unpacker rtcore/inflate.c is gone: the module manager unpacks it)
 APP   += app/dgview.c app/timesync.c app/xvtr.c app/cwview.c app/pmr.c app/datvview.c   # (20261219: pmr.c the PMR446 screen, FM tones; cwview.c the CW skimmer rows; 20261220: datvview.c DATV)
@@ -38,7 +45,20 @@ RT    += rtcore/accel.c
 # 20261218: the spot reporter - the radio's own decodes to PSKReporter (UDP) and WSPRnet (HTTP) over the WLAN station
 RT    += rtcore/spot.c rtcore/rbn.c rtcore/tone.c          # (20261219: rbn.c the RBN telnet port of the CW skimmer, docs/RBN.md)
 # 20261224: the online update from GitHub Releases over the WLAN station (TLS by the CC3120, pinned roots ota_ca.inc; docs/OTA.md)
-RT    += rtcore/ota.c
+RT    += rtcore/bi_ota.c $(RT_BI)
+# Flow firmware cannot be built with a production or absent authority.
+ifeq ($(BI_FLOW_LAB),1)
+ifneq ($(BI_TRUST_TEST),1)
+$(error BI_FLOW_LAB requires BI_TRUST_TEST=1)
+endif
+RT    += rtcore/bi_health.c
+FLOW_FLAGS := -DBI_FLOW_LAB=1
+ifeq ($(BI_FLOW_NEW),1)
+FLOW_FLAGS += -DBI_FLOW_NEW=1
+endif
+else ifeq ($(BI_FLOW_NEW),1)
+$(error BI_FLOW_NEW requires BI_FLOW_LAB=1)
+endif
 # 20261225 (issue #8): the memory channels (RAM + \OPEN705\MEMORY.CSV, CHIRP columns; CI-V 08 / 09 / 0A / 0B / 1A 00)
 RT    += rtcore/memch.c
 # 20261218: the pictures of the image decoders (SSTV, WEFAX) to the SD card (O705_MSG_IMG_SAVE)
@@ -79,7 +99,50 @@ FDVOBJS := $(B)/fdv/fdv.o $(B)/fdv/fdvbench.o             # (20261224: fdvbench.
 SRCS  := $(TOP) $(RT) $(APP) $(API) $(DRV) $(SVC) $(PRB)
 OBJS  := $(B)/start.o $(B)/imgdata.o $(B)/mod_manifest.o $(patsubst %.c,$(B)/%.o,$(notdir $(SRCS)))
 VPATH := . rtcore app api ../drivers ../bootloader/core ../bootloader/core/fatfs ../probes/common ../probes/panel ../installer
-CFLAGS := -mcpu=cortex-a9 -marm -mfloat-abi=soft -mno-unaligned-access -Os -g -ffreestanding -fno-builtin -fno-tree-loop-distribute-patterns \
+ifeq ($(BI_OWNER),1)
+ifeq ($(BI_LAN_REPLAY),1)
+ifneq ($(EEP_WRITE_ENABLE):$(BI_CHANNEL_BETA):$(BI_TRUST_RELEASE):$(BI_FLOW_LAB):$(BI_TRUST_TEST):$(BI_USB_ONESHOT),0:1:::1:0)
+$(error Isolated OTA replay: no release trust, USB automation or EEPROM writes)
+endif
+FLOW_FLAGS += -DBI_LAN_REPLAY=1
+else
+ifneq ($(EEP_WRITE_ENABLE):$(BI_CHANNEL_BETA):$(BI_TRUST_RELEASE):$(BI_FLOW_LAB):$(BI_TRUST_TEST),0:1:1::)
+$(error Invalid owner profile)
+endif
+endif
+ifeq ($(TX_BUILD):$(BI_OWNER_BENCH),1:1)
+FLOW_FLAGS += -DBI_OWNER_BENCH=1
+ifeq ($(BI_USB_ONESHOT),1)
+FLOW_FLAGS += -DBI_USB_ONESHOT=1 -DBI_ATV_IF_LAB=1
+endif
+OBJS += $(B)/owner_voice.o
+$(B)/dg/aprs_dg.o: DGFLAGS += -DBI_OWNER_BENCH=1
+$(B)/owner_voice.o $(B)/radio.o $(B)/menu.o $(B)/dg/aprs_dg.o: api/owner_voice.h ../modules/ownvoice/voice.h
+$(B)/radio.o: app/owner_voice.inc
+$(B)/imgdata.o: CFLAGS += -DOWNER_RBF='"$(B)/tx.rbf.z"' -DOWNER_LDR='"$(B)/tx.ldr.z"'
+$(B)/imgdata.o: $(B)/tx.rbf.z $(B)/tx.ldr.z
+$(B)/tx.rbf.z: images/OWN22AT.RBF images/owner_pack.py
+	@mkdir -p $(B)
+	@python3 images/owner_pack.py $< $@
+$(B)/tx.ldr.z: images/BI27DV.LDR images/owner_pack.py
+	@mkdir -p $(B)
+	@python3 images/owner_pack.py $< $@
+else ifneq ($(TX_BUILD):$(BI_OWNER_BENCH),0:)
+$(error Owner transmit requires the local J140 bench profile)
+endif
+FLOW_FLAGS += -DBI_OWNER=1
+ifeq ($(BI_FIELD31),1)
+FLOW_FLAGS += -DBI_FIELD31=1
+ifeq ($(BI_LAN_OWNER),1)
+FLOW_FLAGS += -DBI_LAN_OWNER=1
+endif
+endif
+$(B)/imgdata.o: images/BI27RX.LDR
+endif
+ifeq ($(BI_CHANNEL_BETA),1)
+FLOW_FLAGS += -DBI_CHANNEL_BETA=1
+endif
+CFLAGS := $(FLOW_FLAGS) -mcpu=cortex-a9 -marm -mfloat-abi=soft -mno-unaligned-access -Os -g -ffreestanding -fno-builtin -fno-tree-loop-distribute-patterns \
           -ffunction-sections -fdata-sections -Wall -Wextra -Wshadow -Werror=implicit-function-declaration -Werror=incompatible-pointer-types \
           -I. -Irtcore -Irtcore/drvenv -Iapp -Iapi -I../common -I../drivers -I../probes/dsp_common -I../probes/audio_common -I../bootloader/core/include -I../bootloader/core -I../bootloader/core/usb -I../probes/common -I../probes/panel -I../modules/include -I$(B) -I../../build/fonts_fw \
           -DFW_VERSION='"$(FW_VERSION)"' -DFW_BUILD_ID='"$(BUILD_ID)"' -DEEP_WRITE_ENABLE=$(EEP_WRITE_ENABLE) -DTX_BUILD=$(TX_BUILD) \
@@ -87,8 +150,8 @@ CFLAGS := -mcpu=cortex-a9 -marm -mfloat-abi=soft -mno-unaligned-access -Os -g -f
 all: boundary imgcheck $(B)/fw.bin $(B)/fw_full.bin vfpcheck sizecheck
 # static layer check (PRODUCT_FW_PLAN 2.4): app/ includes only api/ headers and its own, and uses no register macros
 boundary:
-	@bad=$$(grep -nE '^[[:space:]]*#[[:space:]]*include' app/*.c app/*.h | grep -vE '"(app\.h|ui\.h|api\.h|o705api\.h|ui_fonts\.h|ui_builtin\.h|dg\.h|fdv\.h|aprs\.h|dstar\.h|map\.h|splash\.h|civhook\.h)"|<std(int|arg)\.h>'; \
-	        grep -nE '\bREG(8|16|32)\b|0xFC[0-9A-Fa-f]{6}|0xE8[0-9A-Fa-f]{6}' app/*.c app/*.h); \
+	@bad=$$(grep -nE '^[[:space:]]*#[[:space:]]*include' app/*.c app/*.h app/bi_*.inc $(wildcard app/owner_*.inc) | grep -vE '"(atv\.h|app\.h|ui\.h|api\.h|o705api\.h|owner_(voice|light|cw|digi|ft_face|ft_qth|ft_flags)\.h|owner_(voice|digi|ft|picture|dx|aprs|aprs_art)\.inc|bi_(atv|font|pbt|band45|icons48|masks48|touch|sub|plan|scope|sheets|smeter|status)\.inc|bi_ink\.h|ui_fonts\.h|ui_builtin\.h|dg\.h|fdv\.h|aprs\.h|dstar\.h|map\.h|splash\.h|civhook\.h)"|<std(int|arg)\.h>'; \
+	        grep -nE '\bREG(8|16|32)\b|0xFC[0-9A-Fa-f]{6}|0xE8[0-9A-Fa-f]{6}' app/*.c app/*.h app/bi_*.inc $(wildcard app/owner_*.inc)); \
 	 if [ -n "$$bad" ]; then echo "boundary: app/ reaches past main/firmware/api:"; echo "$$bad"; exit 1; fi
 # Thumb-2 (about 20-30 % less code than ARM for the same C) for main-loop-only code, so the image stays under the 90 % IMAGE guard of
 # sizecheck: 20261224v02 rtcore/ota.c (CI-V + OTA merge); 20261225 the MENU, the console, CI-V, the WLAN / BT services and the spot reporter
@@ -98,7 +161,38 @@ boundary:
 # Issue #8 adds the VFO pair, the PMR screen, the memory channels and MENU > Receiver > FM / repeater / memories (main loop only).
 # 20261226: + radio.c (the application's radio model) and mickey.c (the HM-243 keys; its 1 kHz part is in cw.c, ARM): the CESSB merge (issue 12) put
 # the image 2 KB over the 90 % guard.
-THUMB_SRCS := ota.c menu.c console.c civ.c wlansvc.c btsvc.c spot.c vfo.c pmr.c memch.c fmrep.c rec.c recui.c radio.c mickey.c
+# Main-loop storage and settings. No changes to DSP, ISR or RF paths.
+.PHONY: force_bi_trust
+$(B)/bi_trust.o: force_bi_trust
+$(B)/bi_trust.o $(B)/eepcfg.o: CFLAGS += -Irtcore/bi_trust_vendor/src
+$(B)/eepcfg.o: rtcore/owner_store.inc
+ifeq ($(BI_OWNER),1)
+$(B)/font.o: $(B)/ui_fonts.h
+$(B)/ui_fonts.h: ../../build/fonts_fw/ui_fonts.h ../../tools/pack_ink.py
+	@mkdir -p $(B)
+	@python3 ../../tools/pack_ink.py $< nunito > $@.tmp && mv $@.tmp $@
+endif
+ifeq ($(BI_TRUST_TEST)$(BI_TRUST_RELEASE),11)
+$(error Select only one trust profile)
+endif
+ifeq ($(BI_TRUST_TEST),1)
+$(B)/bi_trust.o: CFLAGS += -finstrument-functions -DBI_TRUST_TEST=1 -include $(B)/bi_trust_config.h
+else ifeq ($(BI_TRUST_RELEASE),1)
+$(B)/bi_trust.o: CFLAGS += -finstrument-functions -DBI_TRUST_RELEASE=1 -include $(B)/bi_trust_config.h
+endif
+# Application-only card-removal handling. Leave the upstream boot TU intact.
+$(B)/bi_sdhi.c: ../bootloader/core/sdhi.c ../../tools/bi_sdhi.py
+	@mkdir -p $(B)
+	@python3 ../../tools/bi_sdhi.py $< > $@.tmp && mv $@.tmp $@
+$(B)/sdhi.o: $(B)/bi_sdhi.c ../bootloader/core/svc.h
+	@echo CC $<; $(CROSS)gcc $(CFLAGS) -c $< -o $@
+$(B)/dgview.o: $(wildcard app/owner_*.inc)
+$(B)/bi_ink.h: app/bi_font.inc ../../tools/pack_ink.py
+	@mkdir -p $(B)
+	@python3 ../../tools/pack_ink.py $< > $@.tmp && mv $@.tmp $@
+$(B)/bi.o: $(B)/bi_ink.h app/bi_atv.inc app/bi_sub.inc app/bi_pbt.inc app/bi_plan.inc app/bi_smeter.inc app/bi_scope.inc app/bi_sheets.inc app/bi_status.inc app/bi_icons48.inc app/bi_masks48.inc
+# J140 .50: receive-only ATV field processing runs in the foreground.
+THUMB_SRCS := atv625.c persist.c ntp.c rbn.c ota.c mod.c imgsave.c fmt.c font.c bi_health.c bi_backup.c bi_trust.c ff.c eepcfg.c wlancfg.c btcfg.c sdput.c wlan_inc.c bt_inc.c gps_inc.c utc.c bi_ota.c bi_prefs.c bi.c lay.c input.c view.c ameter.c aprs.c aprsview.c dgview.c gnssview.c map.c home.c motion.c xvtr.c idle.c cwview.c timesync.c datvview.c fdview.c menu.c console.c civ.c wlansvc.c btsvc.c spot.c vfo.c pmr.c memch.c fmrep.c rec.c recui.c radio.c mickey.c
 $(B)/%.o: %.c $(wildcard *.h rtcore/*.h app/*.h api/*.h ../drivers/*.h ../common/*.h)
 	@mkdir -p $(B)
 	@echo CC $< $(if $(filter $(notdir $<),$(THUMB_SRCS)),"(thumb)"); $(CROSS)gcc $(CFLAGS) $(if $(filter $(notdir $<),$(THUMB_SRCS)),-mthumb) $(if $(findstring fatfs,$<),-Wno-unused-parameter) -c $< -o $@
@@ -127,7 +221,7 @@ $(B)/imgdata.o: images/images.S images/OWN18.RBF images/O705RX24D.LDR images/OWN
 # made by build_fw.sh in the o705-fonttool container with tools/fontgen.py, as build_diag.sh does)
 $(B)/ui_builtin.h: $(wildcard ui/*.LAY ui/*.PAL) ../../tools/lay2c.py
 	@mkdir -p $(B)
-	@echo GEN $@; python3 ../../tools/lay2c.py $(sort $(wildcard ui/*.LAY ui/*.PAL)) > $@
+	@echo GEN $@; python3 ../../tools/lay2c.py $(sort $(wildcard ui/*.LAY) ui/THEME_GRAPHITE.PAL ui/THEME_MINT.PAL ui/THEME_BLUE.PAL ui/THEME_GOLD.PAL) > $@
 $(B)/lay.o: $(B)/ui_builtin.h
 $(B)/font.o: ../../build/fonts_fw/ui_fonts.h
 # ---- M3 (docs/M3_PLAN.md WP0): the main/digi/ library and the main/firmware/dg glue, softfp + NEON (main/digi/INTEGRATION.md 1: VFPv3-D32 + NEON of the
@@ -138,7 +232,12 @@ MMU ?= 1
 CFLAGS += -Idg -Ifdv -DMMU_ENABLE=$(MMU)
 # 20261219v07: the FPGA image store of main/drivers/dspfpga.c sized for this firmware's own images (OWN22AT 396 896 bytes; stock streams 512 KiB):
 # -64 KiB BSS (BSS was 90.3 % with the merged features)
+ifeq ($(BI_OWNER_BENCH),1)
+# Owner bench: 396896-byte OWN22AT or 400135-byte ATV44. 417792 bytes available.
+CFLAGS += -DMB_FPGA_MAX=0x66000u
+else
 CFLAGS += -DMB_FPGA_MAX=0x70000u
+endif
 DIGIBASE := -mcpu=cortex-a9 -marm -mno-unaligned-access -g -ffreestanding -fno-tree-loop-distribute-patterns -ffunction-sections -fdata-sections \
           -mfpu=neon-vfpv3 -mfloat-abi=softfp -O2 -fbuiltin -fno-math-errno -ffp-contract=off -std=gnu11 \
           -Wall -Wextra -Wshadow -Werror=implicit-function-declaration -Werror=incompatible-pointer-types -Wno-unused-function -Wno-unused-parameter
@@ -167,11 +266,16 @@ $(DATV_OBJS): $(B)/datv/%.o: ../datv/%.c ../datv/dvbs.h ../datv/ts.h
 	@mkdir -p $(dir $@); echo CC $<; $(CROSS)gcc $(DIGIBASE) -isystem ../digi/tools/arm_compat -I../datv -c $< -o $@
 $(B)/libdigi.a: $(DIGI_OBJS)
 	@rm -f $@; $(CROSS)ar rcs $@ $^
+# Protocol parsing, record formatting and decoder control are not ISR paths.
+# Keep the existing 90% link checks; leave all sample loops at their original flags.
+$(B)/dg/aprs_parse.o $(B)/dg/aprs_db.o $(B)/dg/dg_console.o $(B)/dg/dg_selftest.o $(B)/dg/dg_time.o: DGFLAGS += -mthumb -Os
+$(B)/digi/modes/q65msg.o: DIGIFLAGS += -mthumb -Os
+$(B)/dg/dec_cw_owner.o $(B)/dg/dec_cw_multi.o: DGFLAGS += -mthumb -Os
 $(DGOBJS): $(B)/dg/%.o: dg/%.c $(wildcard dg/*.h api/*.h ../digi/include/*.h)
 	@mkdir -p $(dir $@); echo CC $<; $(CROSS)gcc $(DGFLAGS) -c $< -o $@
 # main/firmware/dg includes only api/ + main/digi/ headers and its own (dg.h, dg_priv.h); app/ may include dg.h (boundary rule above)
 dgboundary:
-	@bad=$$(grep -nE '^[[:space:]]*#[[:space:]]*include' dg/*.c dg/*.h | grep -vE '"(dg\.h|dg_priv\.h|dg_dec\.h|dgx\.h|api\.h|o705api\.h|ring\.h|digi[a-z0-9_]*\.h|cwnn[a-z_]*\.h|mod\.h|js8_mod\.h|jtty_mod\.h|aprs\.h|dstar\.h)"|<(stdint|stdarg|stddef|string|arm_neon)\.h>'; \
+	@bad=$$(grep -nE '^[[:space:]]*#[[:space:]]*include' dg/*.c dg/*.h | grep -vE '"(dg\.h|dg_priv\.h|owner_voice\.h|dg_dec\.h|dgx\.h|api\.h|o705api\.h|ring\.h|digi[a-z0-9_]*\.h|cwnn[a-z_]*\.h|mod\.h|js8_mod\.h|jtty_mod\.h|aprs\.h|dstar\.h)"|<(stdint|stdarg|stddef|string|arm_neon)\.h>'; \
 	        grep -nE '\bREG(8|16|32)\b|0xFC[0-9A-Fa-f]{6}|0xE8[0-9A-Fa-f]{6}' dg/*.c dg/*.h); \
 	 if [ -n "$$bad" ]; then echo "boundary: main/firmware/dg reaches past api/ + main/digi/:"; echo "$$bad"; exit 1; fi
 boundary: dgboundary

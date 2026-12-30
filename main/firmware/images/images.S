@@ -6,7 +6,9 @@
     .balign 4
     .global img_fpga, img_fpga_end, img_dsp, img_dsp_end
 img_fpga:
-#if TX_BUILD
+#if BI_OWNER_BENCH
+    .incbin OWNER_RBF
+#elif TX_BUILD
     .incbin "images/OWN22AT.RBF"                /* 20261219v07: OWN22AT = RDS (OWN19T) + wide IQ (OWN20WT) + the DV boot buffer (OWN21E, words AD / AE) in one image */
 #else
     .incbin "images/OWN18.RBF"
@@ -14,8 +16,12 @@ img_fpga:
 img_fpga_end:
     .balign 4
 img_dsp:
-#if TX_BUILD
+#if BI_OWNER_BENCH
+    .incbin OWNER_LDR
+#elif TX_BUILD
     .incbin "images/O705RX27E.LDR"              /* 20261225 (issue 12): 27E = 27C + CESSB (7E 0E, src/cessb.inc); 20261225 (issue 7): 27C = 27A + the recorder (7E 0C bit 1); 20261219v12: 27A = 25W + src/apath.inc (the CPU audio paths 7E 0C / 7E 0D) */
+#elif BI_OWNER && !BI_FLOW_LAB
+    .incbin "images/BI27RX.LDR"                 /* v0.12 dsp_conv, TX_ENABLE=0, codec straps FLAG11/12 */
 #else
     .incbin "images/O705RX24D.LDR"
 #endif

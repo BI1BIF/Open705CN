@@ -59,7 +59,7 @@ def common(s, bad):
 
 def go_home_screen(s, which):
     """MENU > Display > Home screen (a CHOICE) > which (0 MAIN, 1 ANALOG, 2 DUAL) > OK > BACK > BACK (leaving the menu commits)"""
-    U.menu_key(s); U.tap(s, *U.MENU_TILE[0]); U.tap(s, *U.list_row(2))
+    U.menu_key(s); U.menu_group(s, 0); U.tap(s, *U.list_row(2))
     U.tap(s, *U.list_row(which)); U.tap(s, *U.CHOICE_OK); U.tap(s, *U.KEYS6[0]); U.tap(s, *U.KEYS6[0])
 
 
@@ -359,7 +359,7 @@ def t_menus():
     r = U.rows(s)
     ok(U.screen(s) == "MENU" and r[0].startswith("MENU") and r[1] == "Display theme, light" and r[2] == "Audio AF at start, limit" and r[8] == "Calibration S-meter table", "MENU rows: %r" % r, bad)
     golden(s, "menu", bad, res)
-    U.tap(s, *U.MENU_TILE[0])
+    U.menu_group(s, 0)
     r = U.rows(s)
     ok(U.screen(s) == "GROUP" and r[0] == "MENU > Display (1/2)" and r[1].startswith("Backlight") and r[2] == "Theme DAY" and r[3] == "Home screen MAIN", "GROUP rows: %r" % r, bad)
     golden(s, "group_display", bad, res)
@@ -369,7 +369,7 @@ def t_menus():
     golden(s, "choice_theme", bad, res)
     U.tap(s, *U.CHOICE_CANCEL)
     ok(U.screen(s) == "GROUP" and s.u32("rad_theme") == 0, "CANCEL: %s theme %d" % (U.screen(s), s.u32("rad_theme")), bad)
-    U.tap(s, *U.KEYS6[0]); U.tap(s, *U.MENU_TILE[9]); U.tap(s, *U.list_row(2))
+    U.tap(s, *U.KEYS6[0]); U.menu_group(s, 9); U.tap(s, *U.list_row(2))
     U.tap(s, *U.EDIT_INC)
     r = U.rows(s)
     ok(U.screen(s) == "EDIT" and r[0] == "EDIT CW keyer > Speed (wpm)" and r[1].startswith("21") and r[2] == "5 .. 50: MULTI or -/+, push = OK", "EDIT rows: %r" % r, bad)
@@ -409,7 +409,7 @@ def t_menu_eq():
     words = s.board.dspfpga.words
     U.menu_key(s)
     ok(U.screen(s) == "MENU", "MENU: %s" % U.screen(s), bad)
-    U.tap(s, *U.MENU_TILE[10])
+    U.menu_group(s, 10)
     r = U.rows(s)
     ok(U.screen(s) == "GROUP" and r[0] == "MENU > Equalizer (1/2)" and r[1] == "TX EQ (mic) off" and r[2] == "TX low 200 Hz 0 dB" and r[3] == "TX mid 1 kHz 0 dB"
        and r[4] == "TX high 2 kHz 0 dB" and r[5] == "Mic noise gate on", "Equalizer rows: %r" % r, bad)
@@ -694,7 +694,7 @@ def t_no_menu_softkey():
             if "BACK" in r.split() or r.startswith("BACK"): return r
         return None
     for name in ("FUNC", "APRS", "GPS", "DIGI", "DGIMG", "MOTION", "DATV", "FDV", "GROUP"):
-        if name == "GROUP": U.menu_key(s); U.tap(s, *U.MENU_TILE[0])
+        if name == "GROUP": U.menu_key(s); U.menu_group(s, 0)
         else: U.safe_call(s, "ui_go", U.SC[name]); s.run_for(1.0)
         if U.screen(s) != name: bad.append("%s: not reached (%s)" % (name, U.screen(s))); U.key(s, U.K_EXIT); continue
         kr = keyrow(); res[name] = kr
@@ -716,7 +716,7 @@ def t_kbd_numpad():
     decimals, more refused). The profile NAME keyboard has lower case (default) and SHIFT capitals; the name is stored and shown as typed ("Rx-2m")"""
     s = U.session(settle=1.0); bad = []; res = {}
     def keys_shown(): return U.row(s, 3)
-    U.menu_key(s); U.tap(s, *U.MENU_TILE[6])
+    U.menu_key(s); U.menu_group(s, 6)
     U.tap(s, *U.list_row(2))
     res["IF"] = (keys_shown(), U.row(s, 4))
     ok(U.screen(s) == "KBD" and keys_shown().replace(" ", "") == "1234567890." and not any(c.isalpha() for c in keys_shown()) and "SHIFT" not in U.row(s, 4) and "123" not in U.row(s, 4) and "ABC" not in U.row(s, 4),
@@ -758,7 +758,7 @@ def t_kbd_return():
     def st(): return (U.screen(s), s.u32("rad_sel"), s.u32("rad_menu_page"), U.row(s, 0))
     def group_case(tag, tile, page, row, typed):
         for how in ("ok", "cancel", "exit"):
-            U.menu_key(s); U.tap(s, *U.MENU_TILE[tile])
+            U.menu_key(s); U.menu_group(s, tile)
             for _ in range(page): U.tap(s, *U.GROUP_NEXT)
             before = st(); U.tap(s, *U.list_row(row))
             if U.screen(s) != "KBD": bad.append("%s: no keyboard: %s" % (tag, U.screen(s))); U.key(s, U.K_EXIT); U.key(s, U.K_EXIT); continue
@@ -779,7 +779,7 @@ def t_kbd_return():
         for how in ("ok", "cancel", "exit"):
             if via == "direct": U.safe_call(s, "ui_go", U.SC["XVTR"]); s.run_for(0.4)
             else:
-                U.menu_key(s); U.tap(s, *U.MENU_TILE[6]); U.tap(s, *U.GROUP_NEXT); U.tap(s, *U.list_row(4)); s.run_for(0.4)
+                U.menu_key(s); U.menu_group(s, 6); U.tap(s, *U.GROUP_NEXT); U.tap(s, *U.list_row(4)); s.run_for(0.4)
             if U.screen(s) != "XVTR": bad.append("%s: not the XVTR screen: %s" % (tag, U.screen(s))); U.key(s, U.K_EXIT); U.key(s, U.K_EXIT); continue
             cur = s.u32("ui_xv_cur"); r0 = U.rows(s)[:4]
             U.tap(s, *XROW[field]); s.run_for(0.3)
@@ -810,7 +810,7 @@ def t_kbd():
     stays); SHIFT twice = caps lock (two capitals), SHIFT = off; DEL; OK -> "Password ***", one SETTINGS_PUT; the password never in a
     text row while masked, the log or the application log. XVTR > Name: the keyboard with the name, a letter typed in capitals"""
     s = U.session(settle=1.0); bad = []; res = {}; t0 = s.m.t(); seen = []
-    U.menu_key(s); U.tap(s, *U.MENU_TILE[11])
+    U.menu_key(s); U.menu_group(s, 11)
     U.tap(s, *U.list_row(0)); U.tap(s, *U.list_row(1)); U.tap(s, *U.CHOICE_OK)
     ok(U.screen(s) == "GROUP" and U.row(s, 3) == "SSID (none)", "WLAN station rows %r" % U.rows(s)[:5], bad)
     # the SSID
@@ -935,7 +935,7 @@ def t_xvtr_kbd():
         s = U.session(settle=1.0, after=after); t0 = s.m.t()
         x2 = xv(s, 1)
         ok(x2 == dict(name="OLD", if_khz=144000, rf_khz=1296000, err=-150, txd=0, pwr=500), "the old 6-field line loaded as %r" % x2, bad)
-        U.menu_key(s); U.tap(s, *U.MENU_TILE[6])
+        U.menu_key(s); U.menu_group(s, 6)
         r = U.rows(s)
         ok(U.screen(s) == "GROUP" and r[0] == "MENU > Transverters (1/3)" and r[3] == "Radio IF (kHz) 0 kHz" and r[4] == "Transverter RF (kHz) 0 kHz",
            "Transverters rows %r" % r[:6], bad)

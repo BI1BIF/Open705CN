@@ -58,6 +58,20 @@ void fmr_send(void)                         /* duplex / duprev / fmsql to the RT
     if (!streq(v, sent_sql)) { snprintf_(kv, sizeof kv, "fmsql=%s", v); put_kv(kv); snprintf_(sent_sql, sizeof sent_sql, "%s", v); }
 }
 static void grp_now(void) { if (fmr_grp < 0) { fmr_grp = grp_of(rad_hz); fmr_cur_hz = fmr_ofs_khz[fmr_grp] * 1000; } }   /* (before the first poll) */
+/* Keep a recalled channel's per-channel offset, without replacing the
+ * group's default offset. A different dial returns to the group value. */
+void fmr_profile(char *s,int cap)
+{
+    uint32_t hz=recall_hz==rad_hz?recall_hz:0;
+    snprintf_(s,cap,"rrept=v1;%d,%d,%u,%u",mem_sel,fmr_rev!=0,hz,hz?(uint32_t)fmr_cur_hz:0);
+}
+void fmr_restore(unsigned sel,int reverse,uint32_t recalled,uint32_t offset)
+{
+    mem_sel=(int)sel; fmr_rev=reverse;
+    if(recalled && recalled==rad_hz) {
+        recall_hz=recalled;fmr_grp=grp_of(rad_hz);fmr_cur_hz=(int32_t)offset;
+    }
+}
 static void set_dup(int d)
 {
     grp_now();
@@ -110,7 +124,7 @@ static void mem_text(int n, char *o, int cap)               /* "07 GB3WR 145.725
     char t[16], d[16];
     row_ask(n);
     if (m->st < 2) { snprintf_(o, cap, "%02d ...", n); return; }
-    if (m->st == 2) { snprintf_(o, cap, "%02d (empty)", n); return; }
+    if (m->st == 2) { snprintf_(o, cap, bi_zh?"%02d (空)":"%02d (empty)", n); return; }
     if (m->tm == 3) snprintf_(t, sizeof t, " D%u%u%u%c", (m->dcs >> 6) & 7, (m->dcs >> 3) & 7, m->dcs & 7, m->pol ? 'I' : 'N');
     else if (m->tm) snprintf_(t, sizeof t, " %s%u.%u", m->tm == 1 ? "T" : "TSQL ", (m->tm == 2 ? m->ct : m->rt) / 10u, (m->tm == 2 ? m->ct : m->rt) % 10u);
     else t[0] = 0;
@@ -207,7 +221,7 @@ void fmr_poll(uint32_t t)
     }
     if (t - t0 < 500u) return;
     g = grp_of(rad_hz);
-    if (recall_hz && rad_hz != recall_hz) recall_hz = 0;           /* (tuned away from a recalled channel: the band's offset again at the next band change) */
+    if (recall_hz && rad_hz != recall_hz) { recall_hz=0;fmr_grp=-1; }           /* (tuned away from a recalled channel: the band's offset again at the next band change) */
     if (g != fmr_grp) { fmr_grp = g; if (!recall_hz) fmr_cur_hz = fmr_ofs_khz[g] * 1000; fmr_send(); rad_ui_mark(); }
     scan_poll(t);
 }
@@ -305,21 +319,44 @@ void fmr_m_label(int k, int v, char *o, int cap)
     static const char *const d[3] = { "Simplex", "DUP- (TX below)", "DUP+ (TX above)" };
     switch (k) {
     case M_DUP: snprintf_(o, cap, "%s", d[(v < 0 ? 0 : v) % 3]); return;
-    case M_OFS: case M_OHF: case M_O50: case M_O144: case M_O430: snprintf_(o, cap, "%d.%03d MHz", v / 1000, v % 1000); return;
+    case M_OFS: case M_OHF: case M_O50: case M_O144: case M_O430: snprintf_(o, cap, "%d", v); return;
     case M_SQL: snprintf_(o, cap, "%s", v ? "noise (FM detector)" : "S-meter (all modes)"); return;
     case M_RECALL: case M_STORE: case M_DEL: if (v >= 0 && v < NCH) mem_text(v, o, cap); else o[0] = 0; return;
     default: snprintf_(o, cap, "%s", v ? "ON" : "off"); return;
     }
 }
+static int fmr_contains(const char *s,const char *word)
+{
+    for (;*s;s++) {
+        const char *p=s,*w=word;
+        while (*w && *p==*w) { ++p;++w; }
+        if (!*w) return 1;
+    }
+    return 0;
+}
 void fmr_m_ro(int k, char *o, int cap)
 {
-    if (k == M_STAT) { snprintf_(o, cap, "%s", mem_stat); return; }
+    if (k == M_STAT) {
+        if (!bi_zh) snprintf_(o,cap,"%s",mem_stat);
+        else {
+            int n=0;const char *p=mem_stat;
+            while (*p>='0' && *p<='9') n=n*10+(*p++-'0');
+            const char *z=!bi_card?"未插 TF 卡":fmr_contains(mem_stat,"BI705.CFG")?"整机存档":
+                 fmr_contains(mem_stat,"failed")?"读写失败":fmr_contains(mem_stat,"saving")?"正在保存":
+                 fmr_contains(mem_stat,"MEMORY.CSV")?"MEMORY.CSV":"";
+            if(p==mem_stat)snprintf_(o,cap,"%s",bi_card?"正在读取":z);
+            else snprintf_(o,cap,"%d / 100  %s",n,z);
+        }
+        return;
+    }
     if (rad_split) { snprintf_(o, cap, "split: the other VFO"); return; }
     if (!fmr_dup || fmr_cur_hz <= 0) { snprintf_(o, cap, "simplex (the dial)"); return; }
     if (rad_mode != MIF_FM) { snprintf_(o, cap, "the dial (duplex: FM only)"); return; }
     {
         uint32_t tx = fmr_rev ? rad_hz : fmr_dup == 1 ? rad_hz - (uint32_t)fmr_cur_hz : rad_hz + (uint32_t)fmr_cur_hz;
-        snprintf_(o, cap, "%u.%04u MHz%s", tx / 1000000u, tx % 1000000u / 100u, fmr_rev ? " (reverse)" : "");
+        if (!o705_rx_ok(tx)) { snprintf_(o,cap,"%s",bi_zh?"超出范围":"Out of range");return; }
+        snprintf_(o, cap, "%u.%06u MHz%s", tx / 1000000u, tx % 1000000u,
+                  fmr_rev ? bi_zh?" (倒频)":" (reverse)" : "");
     }
 }
 void fmr_m_act(int k)

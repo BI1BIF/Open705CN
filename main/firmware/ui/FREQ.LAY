@@ -1,6 +1,6 @@
 # 06 Direct frequency entry - docs/ui_ref/FreqEntry.dc.html halved: type the number, then MHz / kHz (ENTER = MHz)
 # 20261218 (UI consistency, docs/UI_CONSISTENCY.md): header + rule; left the typed text and the result (captions 11 px dim), the message
-# line 11 px accent; the pad on the right (4 x 4 keys 54 x 44, x 236 / 296 / 356 / 416, y 28 / 78 / 128 / 178); the key row y 226..270
+# line 11 px accent; the pad on the right (4 x 4 keys 54 x 44, x 236 / 296 / 356 / 416, y 28 / 78 / 128 / 178); the key row y 238..269
 screen FREQ
 label  title  8   0  464 22 text="F-INP  direct frequency entry" fg=accent
 sep    s1     0   22 480 1
@@ -25,4 +25,4 @@ key    p30    236 178 54 44 text="." tap=entry.dot
 key    p31    296 178 54 44 text="0" tap=entry.digit:0
 key    p32    356 178 54 44 text="CLR" tap=entry.clr
 key    p33    416 178 56 44 text="ENTER" tap=entry.enter font=label style=ctx
-key    k1     8   226 72 44 text=BACK tap=back
+key    k1     8   238 72 32 text=BACK tap=back

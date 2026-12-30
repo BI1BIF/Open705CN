@@ -14,7 +14,7 @@
  * that the pause has happened before SSIF0 is reconfigured; iq.c sets the pins up again when it resumes after the un-key.
  *
  * 20261219v12, RECEIVE PLAYBACK (rtcore/apath.c apath_rx_play; IF-DSP 27A word 7E 0D, dsp/CONTRACT.md 7.2): SSIF0 transmit also in
- * receive, PSETF frames (50 ms) a register set filled by apath_rx_fill (L = sample << 16, R = 0). The IQ stream may run meanwhile
+ * receive, PSETF frames (default 50 ms, DMR 30 ms) a register set filled by apath_rx_fill (L = sample << 16, R = 0). The IQ stream may run meanwhile
  * (FreeDV's receiver reads it): its SSIF3 takes BCLK / FRM from the SSIF0 pins and needs the SSIF0 module clock, so while iq.c's
  * DMA runs the playback starts and stops ONLY SSIF0's own registers, P2_10 / P2_11 and DMA channels 3 / 4 (no SCUX reset, no
  * SSIPMD write, P2_8 / P2_9 and the clock left as iq.c set them); iq.c in turn leaves them on while the playback runs
@@ -26,6 +26,9 @@
  * microphone, txa_src_word 0); a stream opened during it (FreeDV joining) takes the running link over without a restart. Every
  * finished DCX_REC set goes to rec_feed (receive / keyed). */
 #include "rt.h"
+#if BI_OWNER_BENCH
+#include "owner_voice.h"
+#endif
 #include "mstamp.h"                     /* 20261225: ms_stamp_of (no timestamp in the future) */
 #include "api.h"
 #include "tx.h"
@@ -55,7 +58,11 @@ void iq_poll(void);
 #define ST_ENDTC 0x60u
 #define ST_SR 0x80u
 
+#if BI_OWNER_BENCH
+#define SETF 2400u  /* 50 ms: less ring latency, matches receive playback. */
+#else
 #define SETF 4800u                                  /* frames a DMA register set: 100 ms */
+#endif
 #define RING_SEC __attribute__((section(".rings"), aligned(32)))
 static uint32_t txb[2][SETF * 2u] RING_SEC;         /* DCR_PLAY register sets (uncached: .rings) */
 static uint32_t rxb[2][SETF * 2u] RING_SEC;         /* DCX_REC, both register sets (R slot = the microphone for apath_mic_read when the IF-DSP puts it there) */
@@ -125,10 +132,50 @@ static int next(int32_t *v)
     if (++T.sub >= T.div) T.sub = 0;
     return real;
 }
+#if BI_OWNER_BENCH
+/* Direct digital modulation uses 48 kHz exactly. Read the uncached producer
+   indices once per DMA set. Upstream PCM interpolation is a separate path. */
+static void digital_fill(uint32_t *b)
+{
+    static const uint16_t ramp[31]={0,68,270,605,1069,1657,2361,3176,4091,5097,6182,7335,8544,9794,11072,12364,13657,14935,16185,17394,18547,19632,20638,21553,22368,23072,23660,24124,24459,24661,24729};
+    struct o705_txaring *r=ring();
+    int mode=ov_claim;
+    uint32_t t=r->tail,n=r->head-t,ph=T.ph;
+    if (ov_bad || T.fmt!=O705_TXA_FMT_FMFREQ || T.rate!=48000 || r->eos ||
+        n<SETF || n>O705_TXA_SAMPLES) {
+        if (n<SETF) { r->underruns+=SETF-n; T.under_run+=SETF-n; }
+        ov_bad=1;
+        memset(b,0,SETF*8u);
+        return;
+    }
+    for (uint32_t k=0;k<SETF;k++) {
+        int v=O705_TXA_DATA(r)[(t+k)%O705_TXA_SAMPLES];
+        /* DMR DMO: envelope taper and zero IQ in the unused slot. */
+        if (mode==VDMR && v==-32768) { b[k*2]=b[k*2+1]=0;continue; }
+        int gain=24729;
+        if (mode==VDMR && v>=-32768 && v<=-32738) { gain=ramp[v+32768]; v=0; }
+        if (v>6000 || v< -6000) {
+            ov_bad=1;
+            memset(b,0,SETF*8u);
+            return;
+        }
+        ph+=(uint32_t)(v*89478 + v*497/1024);
+        b[2*k]=(uint32_t)(isin(ph)*gain);
+        b[2*k+1]=(uint32_t)(isin(ph+0x40000000u)*gain);
+    }
+    T.ph=ph;
+    __sync_synchronize();
+    r->tail=t+SETF;
+    r->played+=SETF;
+}
+#endif
 static void fill(int h)
 {
     uint32_t *b = txb[h];
     if (T.capo) { memset(b, 0, sizeof txb[0]); return; }   /* (the recorder alone: silence on DCR_PLAY) */
+#if BI_OWNER_BENCH
+    if (ov_claim) { digital_fill(b); return; }
+#endif
     for (uint32_t k = 0; k < SETF; k++) {
         int32_t v;
         next(&v);
@@ -205,7 +252,16 @@ void txa_key(int on)
 /* (issue 7) tx.c at the modulation-on word of a key-up WITHOUT the CPU's stream: the recorder's capture-only link (nothing without it) */
 void txa_key_cap(void) { if (cap_want && !T.open) txa_key(1); }
 /* ---- 20261219v12: receive playback (head of this file) ---------------------------------------------------------------------- */
-#define PSETF 2400u                                 /* frames a register set in receive playback: 50 ms */
+#if BI_OWNER_BENCH
+/* Chosen only on cold link start. A half DMR burst per register set
+ * preserves the initial queue and shortens the two silent sets to 60 ms.
+ * Keyed streams and the recorder starting on its own keep 50 ms. */
+static uint32_t play_frames = 2400u;
+#define PSETF play_frames
+#else
+#define PSETF 2400u
+#endif
+int iqw_hw_running(void);                            /* iqw.c: active DMA, not paused or just reserved */
 int iq_hw_running(void);                            /* iq.c: its SSIF3 DMA runs (it owns P2_8 / P2_9, the SSIF0 clock, SCUX) */
 static struct { uint8_t on, play, light, last_rx, last_tx; uint32_t t_alive, sets, starts, restarts, fails, t_fail; } PL;   /* (issue 7) on = SSIF0 runs in receive, play = for the playback (else the recorder alone) */
 #define SSIF0_CR    REG32(0xE820B000u)
@@ -220,25 +276,36 @@ static int frm_wait(int level)                      /* P2_9 = FRM (the IF-DSP's 
     while (((REG16(GPIO_PPR(2)) >> 9) & 1u) != (unsigned)level) if (rt_us_now() - t0 > 2000u) return -1;
     return 0;
 }
+#if BI_OWNER_BENCH
+static uint32_t restarts_at_play;
+#endif
 static void pfill(int h) { if (PL.play) apath_rx_fill(txb[h], PSETF); else memset(txb[h], 0, PSETF * 8u); }   /* (issue 7: the recorder's link alone: zeros) */
 static void play_hw_stop(void)
 {
     aud_dma_stop(CH_TX); aud_dma_stop(CH_RX);
-    if (!iq_hw_running()) { aud_ssif_stop(AUD_SRC_REC, 1); return; }   /* (the IQ stream running now - started before or after us - keeps its pins / clocks) */
+    if (!iq_hw_running() && !iqw_hw_running()) { aud_ssif_stop(AUD_SRC_REC, 1); return; }   /* (the IQ stream running now - started before or after us - keeps its pins / clocks) */
     SSIF0_FCR = 0xC0u; SSIF0_CR = 0x022B0030u;      /* SSIF0 alone off (stock FUN_200ff430's values); the clock pins stay iq.c's */
     prmw16(GPIO_PM(2), 0, 0x0800u);                 /* P2_11 an input first, then both data pins back to port mode */
     prmw16(GPIO_PMC(2), P2_D0, 0); prmw16(GPIO_PIPC(2), P2_D0, 0);
 }
 static int play_hw_start(void)
 {
-    pfill(0); pfill(1);
+    pfill(0);
+#if BI_OWNER_BENCH
+    /* Only for a fresh 30 ms DMR link. The first zero block lets the
+     * DSP enable playback. Do not advance live recording or restart data. */
+    if (!PL.play && !PL.on && !cap_want && PSETF==1440u && ov_seed_second())
+        apath_rx_fill(txb[1],PSETF);
+    else
+#endif
+        pfill(1);
     aud_dma_rx_arm(AUD_SRC_REC, (uint32_t)rxb[0], PSETF * 8u);   /* (DCX_REC: SSIF0 receives with the transmitter; dropped) */
     aud_dma_tx_arm((uint32_t)txb[0], PSETF * 8u);
     REG32(DMAC_CH(CH_RX) + DM_N1DA) = (uint32_t)rxb[1];
     REG32(DMAC_CH(CH_RX) + DM_CHCFG) = 0x61122263u;
     REG32(DMAC_CH(CH_TX) + DM_N1SA) = (uint32_t)txb[1];
     REG32(DMAC_CH(CH_TX) + DM_CHCFG) = 0x6122226Cu;
-    PL.light = (uint8_t)(iq_hw_running() != 0);
+    PL.light = (uint8_t)(iq_hw_running() || iqw_hw_running());
     if (!PL.light) { if (aud_ssif_start(AUD_SRC_REC, 1)) { play_hw_stop(); return -1; } }
     else {                                          /* the IQ stream runs: SSIF0's own registers and data pins only */
         prmw16(GPIO_PBDC(2), P2_D0, 0); prmw16(GPIO_PFC(2), 0, P2_D0); prmw16(GPIO_PFCE(2), 0, P2_D0); prmw16(GPIO_PFCAE(2), P2_D0, 0);
@@ -258,6 +325,9 @@ static int rxlink_start(void)
 {
     if (PL.on) return 0;
     if (T.on || T.capo || tx_rx_busy()) return -1;  /* (the transmitter owns SSIF0) */
+#if BI_OWNER_BENCH
+    play_frames = !cap_want && ov_dmr_playback() ? 1440u : 2400u;
+#endif
     if (play_hw_start()) { PL.fails++; PL.t_fail = ms_stamp_of(ms_now()); return -1; }
     PL.on = 1; PL.sets = 0; PL.starts++; PL.t_fail = 0;
     return 0;
@@ -268,6 +338,9 @@ int txa_play_start(void)
     if (PL.play) return 0;
     if (rxlink_start()) return -1;
     PL.play = 1;
+#if BI_OWNER_BENCH
+    restarts_at_play = PL.restarts;
+#endif
     log_printf("txa: receive playback on DCR_PLAY (%s)", PL.light ? "beside the IQ stream: SSIF0 alone" : "SSIF0 with its pins");
     return 0;
 }
@@ -276,6 +349,9 @@ void txa_play_stop(void)
     if (!PL.play) return;
     PL.play = 0;
     if (!cap_want) rxlink_stop();                   /* (issue 7: the recorder keeps the link) */
+#if BI_OWNER_BENCH
+    ov_rx_summary(PL.restarts - restarts_at_play, PSETF);
+#endif
     log_printf("txa: receive playback stopped (%u sets, %u restarts)", PL.sets, PL.restarts);
 }
 /* (issue 7, rtcore/rec.c every pass) the recorder wants DCX_REC: in receive the link starts now (a failed start again after 500 ms);
@@ -301,6 +377,9 @@ static void play_pump(void)
     if (lost) {
         play_hw_stop(); PL.restarts++;
         if (PL.restarts < 1000u && !play_hw_start()) return;
+#if BI_OWNER_BENCH
+        if (PL.play) ov_rx_summary(PL.restarts - restarts_at_play, PSETF);
+#endif
         PL.on = 0; PL.play = 0; PL.t_fail = ms_stamp_of(ms_now());
         log_printf("txa: receive playback: DCR_PLAY stopped and could not be restarted");
     }
@@ -322,6 +401,9 @@ void txa_pump(void)
     }
     if (lost) {                                     /* a set missed or the clocks went: the channel stopped by itself */
         hw_stop(); T.restarts++; ring()->restarts = T.restarts;
+#if BI_OWNER_BENCH
+        if (ov_claim) { ov_bad=1; return; }
+#endif
         if (T.restarts < 20u && !hw_start()) return;
         if (T.capo) { T.capo = 0; log_printf("txa: DCX_REC while keyed stopped (the recorder misses the rest of this transmission)"); return; }
         T.on = 0; ring()->keyed = 0; T.done = 1;

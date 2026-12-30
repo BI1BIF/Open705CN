@@ -30,3 +30,21 @@ docs/PLAN_POINTER.md
 docs/REVIEW_RELEASE_FABLE.md
 docs/INSTRUKCJA_*.md
 .claude/
+
+# CN: keep local lab inputs, signed images and credentials out of Git
+/evidence/
+*.dat
+*.DAT
+*.zip
+*.slot
+*.fwm
+*.ldr
+*.LDR
+*.rbf
+*.RBF
+*.elf
+*.pem
+*.key
+.env
+.env.*
+main/firmware/app/bi_font.inc

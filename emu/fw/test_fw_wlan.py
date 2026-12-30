@@ -582,7 +582,7 @@ def wlog(s, n=6): return [l for l in s.ram_log().splitlines() if "wlan" in l][-n
 
 
 def open_wlan(s):
-    U.menu_key(s); U.tap(s, *U.MENU_TILE[11])
+    U.menu_key(s); U.menu_group(s, 11)
 
 
 def choose(s, row, bad, what):
@@ -929,7 +929,7 @@ def t_spot_menu():
     bad = []
     s = rx_session(())
     s.run_for(0.5)
-    U.menu_key(s); U.tap(s, *U.MENU_TILE[14]); s.run_for(1.3)
+    U.menu_key(s); U.menu_group(s, 14); s.run_for(1.3)
     r = U.rows(s)
     ok(U.screen(s) == "GROUP" and r[:3] == ["MENU > Spots (1/2)", "My call (not set)", "My locator auto (GPS)"] and r[3].startswith("Locator in use none: GPS has no fix")
        and r[4:6] == ["PSKReporter off", "WSPRnet (WSPR) off"], "Spots rows %r" % r[:6], bad)

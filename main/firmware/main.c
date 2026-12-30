@@ -78,13 +78,18 @@ void fw_entry(uint32_t r0)
     tx_send_load();                                     /* 20261218v29: MENU > Receiver SEND output / input / TX delay (rtcore/tx.c) */
     tx_mic_load();                                      /* 20261219v15: the MIC gain slots per mode and source (rtcore/tx.c) */
     { extern void ref_cfg_load(void); ref_cfg_load(); } /* 20261220v78: the user trim of the reference (reftrim, rtcore/ref.c) */
+#if BI_OWNER
+    app_splash(owner_restored() ? "TF settings" : sd_mounted ? "settings: built-in defaults" : "No TF card");
+#else
     app_splash(eepcfg_active() ? "settings: EEPROM block" : "settings: built-in defaults");
+#endif
     rtcore_boot_event();
     rtcore_poll();
 
     fw_step = "main loop";
     app_splash("confirming the start ...");             /* (owner 2026-12-15: the splash stays until the receiver runs, app_poll) */
-    log_printf("main loop: running, splash until the receiver runs (RX starts after confirm, home screen then)");
+    boot_active_start(); /* Never reached by the dark charger loop. */
+    log_printf("main loop: running, splash until the receiver runs (RX starts after services)");
     main_loop_t0 = ms_now(); main_loop_running = 1;              /* (after the line: the rig stops at the flag) */
     for (;;) {
         uint32_t pass_c0 = ccnt_read();

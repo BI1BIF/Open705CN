@@ -62,8 +62,7 @@ static int dec_init(void)
 }
 static void stream_open(void)
 {
-    struct o705_stream_open o = { O705_STREAM_IQ, O705_RING_IQ, O705_IQ_FMT_MODE2, 0, O705_IQ_RATE };
-    api_cmd(O705_MSG_STREAM_OPEN, &o, sizeof o);
+    api_iq_set(1);
     L.open_ms = api_time_ms(); L.opens++;
 }
 
@@ -95,7 +94,7 @@ void dg_lf_stop(void)
 {
     if (!L.on) return;
     L.on = 0;
-    { struct o705_set_u8 s = { O705_RING_IQ, { 0, 0, 0 } }; api_cmd(O705_MSG_STREAM_CLOSE, &s, sizeof s); }
+    { api_iq_set(0); }
     log_printf("digi: long wave %s off: %u sets, %u fixes, %u offers", L.kind == DG_LF_DCF77 ? "DCF77" : "e-CzasPL", L.sets, L.fixes, L.offers);
 }
 void dg_lf_fault(void) { if (L.on) { L.on = 0; L.faulted = 1; } }    /* (fault path: no library call, no command) */

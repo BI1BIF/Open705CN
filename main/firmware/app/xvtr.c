@@ -35,10 +35,13 @@ static uint32_t txd_seq; static int txd_refused_said;
 int xvtr_cap_sent = -2;                    /* 20261219: the last txcapx sent (-2 never, -1 block, 0 none, 1..100 %) */
 static uint32_t cap_seq; static int cap_refused_said;
 
+/* The bilingual build can suspend operation without discarding the four saved
+ * profiles. Keep the legacy reader and CI-V readback, but advertise no usable
+ * bands. Both activation paths check this before touching a VFO or TX limits. */
 int xvtr_ok(int p)
 {
     const struct xvtr *x;
-    if (p < 0 || p > 3) return 0;
+    if (!XVTR_ENABLED || p < 0 || p > 3) return 0;
     x = &ui_xv[p];
     return x->if_khz && x->rf_khz && x->if_khz != x->rf_khz && x->if_khz <= MIF_F_MAX / 1000u && x->if_khz * 1000u >= MIF_F_MIN && o705_rx_ok(x->if_khz * 1000u);   /* (20261219: an IF the radio receives) */
 }
@@ -46,7 +49,7 @@ int xvtr_active(void) { return xvtr_act; }
 int64_t xvtr_offset_hz(int p)
 {
     const struct xvtr *x;
-    if (p < 0 || p > 3) return 0;
+    if (!XVTR_ENABLED || p < 0 || p > 3) return 0;
     x = &ui_xv[p];
     return ((int64_t)x->rf_khz - (int64_t)x->if_khz) * 1000 + (x->rf_khz > x->if_khz ? x->lo_err_hz : -x->lo_err_hz);
 }
@@ -179,7 +182,7 @@ int app_civ_xv_set(int p, int field, const struct civ_xv *v)
     static const char ok_ch[] = " ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-/.";   /* (menu.c cs_xvtr) */
     struct xvtr *x;
     char key[6] = "xvtr1";
-    if (p < 0 || p > 3) return -1;
+    if (!XVTR_ENABLED || p < 0 || p > 3) return -1;
     x = &ui_xv[p];
     switch (field) {
     case CIV_XF_NAME:

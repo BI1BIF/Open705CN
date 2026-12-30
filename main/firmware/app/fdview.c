@@ -12,6 +12,8 @@
 #include "fdv.h"
 
 static int mode_cur;                        /* the submode: 0 700D (FreeDV's HF default), 1 700E, 2 1600, 3 RADE V2 (fdv.h FDV_RADE2) */
+int owner_fdv_profile(void) { return mode_cur; }
+void owner_fdv_select(int mode) { if ((unsigned)mode<FDV_MODES) mode_cur=mode; }
 static int last_tx = -1;
 uint32_t fdvw_starts;                       /* (tests) */
 extern char rad_sp_call[13];                /* menu.c: MENU > Spots "mycall" */

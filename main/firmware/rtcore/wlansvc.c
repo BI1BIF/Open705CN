@@ -379,7 +379,7 @@ static void step(void)
         if (W.inited && SCN.req && wlan_cfg.mode == WLAN_STA) { W.powerups++; go(S_POWER); }     /* powered for the scan only */
         return;
     case S_WAIT:
-        if (boot_confirmed() && !W.t_confirm) W.t_confirm = ms_stamp_of(ms_now());
+        if (boot_services_ready() && !W.t_confirm) W.t_confirm = ms_stamp_of(ms_now());
         if (rx_running() || (W.t_confirm && ms_now() - W.t_confirm >= WAIT_NORX_MS)) { W.powerups++; go(S_POWER); }
         return;
     case S_POWER:

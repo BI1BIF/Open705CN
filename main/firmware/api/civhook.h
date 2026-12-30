@@ -26,7 +26,8 @@
 #define CIV_X_SPOTS     0x12u   /* 12 <since> <max>: the CW skimmer spots after since (as 11) */
 #define CIV_X_RDS       0x13u   /* read: RDS (decoding, sync, PI, PS, RadioText) */
 #define CIV_X_PROTO     0x01u   /* protocol version of the extension (BCD) */
-#define CIV_X_CAPS      0x1Fu   /* bit 0 TRV profiles + bands, bit 1 RF / IF frequency switch, bit 2 6-byte frequencies >= 10 GHz, bit 3 CI-V transceive,
+#define XVTR_ENABLED    0       /* Keep four stored profiles dormant. */
+#define CIV_X_CAPS      (XVTR_ENABLED ? 0x1Fu : 0x18u)   /* bit 0 TRV profiles + bands, bit 1 RF / IF frequency switch, bit 2 6-byte frequencies >= 10 GHz, bit 3 CI-V transceive,
                                  * bit 4 the decodes (7F 10..13, key civdgpush) */
 /* field numbers (ff) of CIV_X_FIELD */
 enum { CIV_XF_NAME = 0, CIV_XF_IF, CIV_XF_RF, CIV_XF_LOERR, CIV_XF_TXD, CIV_XF_PWR, CIV_XF_VALID, CIV_XF_N };

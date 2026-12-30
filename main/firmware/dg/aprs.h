@@ -107,8 +107,19 @@ struct aprs_db {
     char mycall[10];
     uint32_t seq, frames, parsed, last_heard_ms;
     char last[100];                         /* the newest frame (TNC2) */
+    uint32_t position_seq;                  /* Only packets with a new, valid coordinate. */
 };
 extern struct aprs_db aprs_db;
+/* Recent RF packets, newest first. Independent of the station and message tables. */
+#define APRS_NHIST 64
+struct aprs_hist_entry {
+    uint32_t utc, ms, dist_m;
+    uint16_t brg;
+    char text[368];  /* TNC2, including the complete digipeater path and printable info */
+    uint8_t tab, code; /* the two former pad bytes; tab 0 means AP_* packet type */
+};
+extern int aprs_hist_n;
+const struct aprs_hist_entry *aprs_history(int row);
 /* one frame heard: parsed into the list (returns the station index or -1); a message to mycall: stored (and *need_ack = its id) */
 int  aprs_db_frame(const struct ax25_frame *a, uint32_t now_ms, uint32_t utc, int src, char *ack_to, char *ack_id);
 int  aprs_db_put(const char *call, const char *via, const char *path, const struct aprs_pkt *p, uint32_t now_ms, uint32_t utc, int src);

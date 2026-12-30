@@ -103,12 +103,21 @@ static int sub_keys(unsigned *word)
     }
     return SUB_E_NOREQ;
 }
+#if BI_OWNER && (!TX_BUILD || BI_OWNER_BENCH) && !BI_FLOW_LAB
+/* A completed report, not an attempted request. The RX monitor samples both
+ * fields in this same (non-IRQ) foreground loop without extra line traffic. */
+uint32_t stock_key_frames, stock_key_ms;
+#endif
 static void panel_keys(uint32_t t)
 {
     unsigned w = 0;
     if (!thresholds_sent) { if (sub_key_thresholds() != SUB_OK) return; thresholds_sent = 1; }
     input_key_reqs++;
     if (sub_keys(&w)) return;
+#if BI_OWNER && (!TX_BUILD || BI_OWNER_BENCH) && !BI_FLOW_LAB
+    stock_key_ms = ms_now();
+    stock_key_frames++;
+#endif
     for (int b = 0; b < 16; b++) {
         uint16_t m = (uint16_t)(1u << b);
         if ((w & m) && !(keys_prev & m)) { t_kdown[b] = t; keys_hold_sent &= (uint16_t)~m; key_ev(O705_KEY_PANEL + (unsigned)b, O705_KEY_PRESS); }
@@ -119,6 +128,21 @@ static void panel_keys(uint32_t t)
 }
 
 /* ---- knobs -> EV_KNOB */
+/* The ATV profile changes PWRS twice in one pass. input_poll cannot
+ * see its falling edge, and both quadrature sampling and MTU1 continue
+ * through the floating interval. Rebase at handoff, before the first
+ * EV_STATE. Do not touch keys, PTT, POWER or touch history. */
+void input_atv_rebase(void)
+{
+    if(!input_knobs_open || !pwrs_refs)return;
+    uint32_t mask=irq_save();
+    int d=knobs_dial(), delta=(int16_t)(d-dial_last), multi=enc[2];
+    enc_prev=(uint8_t)knobs_enc();
+    enc[0]=enc[1]=enc[2]=0;
+    dial_last=d;dial_acc=multi_acc=0;
+    irq_restore(mask);
+    log_printf("ATV: rebase main=%d multi=%d",delta,multi);
+}
 static int knob_ev(int id, int delta)
 {
     struct o705_knob k = { (uint8_t)id, 0, (int16_t)(delta > 32767 ? 32767 : delta < -32767 ? -32767 : delta) };

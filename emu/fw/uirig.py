@@ -40,7 +40,7 @@ class ConstScopeSharc(tr.ScopeSharc):
         now = self.b.now()
         if now < getattr(self, "sc_next", 0.0): return
         self.sc_next = now + 1.0 / (10 * rate); self.sc_seq = (getattr(self, "sc_seq", 0) + 1) & 0xFF
-        words, bins = tr.scope_frame(self.b.rxm, (w >> 8) & 3, 0)
+        words, bins = tr.scope_frame(self.b.rxm, min((w >> 8) & 255, 8), 0)
         words[0] = (words[0] & ~0x00FF0000) | (self.sc_seq << 16)
         rb.scope_sent = getattr(rb, "scope_sent", 0) + 1
         words = words + [0] * getattr(rb, "scope_pad", 2)
@@ -153,7 +153,18 @@ SCOPE_TX = centre(130, 80, 62, 44)                  # the TX key (tap = TX, hold
 METER_FACE = centre(8, 78, 464, 174)
 METER_TX = centre(404, 84, 64, 44)                  # (20261222v99) the TX key in the face's top right corner (the FIL chip's column)
 def menu_key(s, **kw): key(s, K_MENU, **kw)         # (the MENU soft key is gone from the home screens: the physical key)
-MENU_TILE = [centre(8 + 117 * (g % 4), 28 + 50 * (g // 4), 111, 44) for g in range(16)]     # (v21: the Equalizer; M4: 13 tiles 4 x 4, WLAN 11, Bluetooth 12; 20261218: Time 13, Spots 14, APRS 15)
+MENU_GROUPS = (0,1,11,8,13,2,3,4,5,7,9,10,12,14,15,37,32,33,34,35,36)
+def menu_group(s, group):
+    """Open an existing group by its stable id through the settings pages and additional receiver page."""
+    index = (0,1,2,3,5,38,37,15,36,14,9,34,35,33,32,11,12,13,8,None,4,7,10).index(group)
+    assert screen(s) == "MENU"
+    page, row = divmod(index, 5)
+    for _ in range((page - i32(s, "rad_menu_page")) % 5):
+        tap(s, 443, 175)
+    assert i32(s, "rad_menu_page") == page
+    tap(s, 200, 51 + 48 * row)
+    assert screen(s) == "GROUP" and i32(s, "set_grp") == group
+
 # 20261218 home screen B (main/firmware/ui/MAIN.LAY, BAND.LAY, MODE.LAY, FILTER.LAY): no key row; the amber MHz digits = BAND sheet, two value chips
 MAIN_BANDT = (24, 50)                               # the band target ("7" of 7.074.000: x 8..39, the frequency y 22..73)
 MAIN_MODE, MAIN_FIL = centre(336, 26, 64, 44), centre(404, 26, 64, 44)
@@ -170,7 +181,8 @@ PMR_KEY = [centre(8 + 67 * k, 226, 61, 44) for k in range(7)]       # PMR.LAY ke
 DG_SUB = [centre(8 + 94 * (i if i < 3 else i - 3 if i < 7 else i - 7), 30 + 68 * (0 if i < 3 else 1 if i < 7 else 2), 88, 62) for i in range(12)]   # DGSUB.LAY (v27): 15A-C 30A-D 60A-E
 DG_MODEKEY = centre(86, 226, 72, 44)                                                                   # DIGI.LAY k2: the decoder picker     # LSB USB CW CW-R RTTY / RTTY-R AM FM WFM DV
 FIL_TILE = [centre(8 + 157 * f, 84, 150, 180) for f in range(3)]                         # FIL1 FIL2 FIL3
-def list_row(k, x=300): return x, 28 + 39 * k + 19              # GROUP / CHOICE: list y 28, 5 rows of 39 px (x: right two thirds = +)
+def group_row(k, x=300): return x, 51 + 48 * k
+def list_row(k, x=300): return x, 28 + 39 * k + 19              # OTA / CHOICE: list y 28, 5 rows of 39 px (x: right two thirds = +)
 EDIT_INC, EDIT_DEC, EDIT_OK, EDIT_CANCEL = centre(322, 104, 150, 116), centre(8, 104, 150, 116), centre(243, 226, 229, 44), centre(8, 226, 229, 44)
 CHOICE_OK, CHOICE_CANCEL = centre(359, 226, 111, 44), centre(8, 226, 111, 44)
 MAIN_FREQ, MAIN_METER, MAIN_SCOPE = centre(8, 22, 324, 52), centre(8, 80, 120, 48), (0, 128, 480, 130)
@@ -250,7 +262,7 @@ def diff_picture(want, got, mask=()):
 
 # ---------------------------------------------------------------- M4: CHOICE / GROUP keys (the text editor by MULTI: replaced by the keyboard, v04)
 CHOICE_OK = centre(359, 226, 111, 44)                                                                                  # CHOICE.LAY
-GROUP_NEXT = centre(242, 226, 111, 44); GROUP_PREV = centre(125, 226, 111, 44)     # (20261222: four keys BACK < PAGE PAGE > SAVE, no MENU softkey)                                            # GROUP.LAY
+GROUP_NEXT = centre(415,121,57,88); GROUP_PREV = centre(415,27,57,88)
 
 
 # ---------------------------------------------------------------- 20261216v04: the on-screen keyboard of the MENU text fields (main/firmware/ui/KBD.LAY)
@@ -290,7 +302,7 @@ def kbd_type(s, text, seen=None, hold=0.12, after=0.2):
 
 # ---------------------------------------------------------------- 20261220: the MOTION / LEVEL and GPS screens (main/firmware/ui/MOTION.LAY, GPS.LAY)
 KEYS5 = [centre(8 + 117 * k, 226, 111, 44) for k in range(4)]       # MOTION: BACK ZERO CLEAR FREEZE; GPS: BACK SYS USED GNSS (20261222: no MENU softkey, four keys - the name is historic)
-MENU_DISPLAY, ROW_MOTION, ROW_GPS = 0, 4, 5                          # MENU > Display: ... Anti-aliasing (3), Motion / level screen (4), GPS screen (5: page 2)
+MENU_DISPLAY, ROW_MOTION, ROW_GPS = 0, 5, 6     # Language is now row 0.
 SKY = (8, 26, 196, 196)                                              # GPS.LAY: the sky plot; centre and the horizon ring's radius (elevation 0)
 SKY_C, SKY_R = (8 + 98, 26 + 98), 88
 FIXTURE_GNSS = os.path.join(HERE, "fixtures", "gnss_multi.nmea")
@@ -301,6 +313,6 @@ def sky_xy(el, az):
     return int(round(SKY_C[0] + r * math.sin(math.radians(az)))), int(round(SKY_C[1] - r * math.cos(math.radians(az))))
 def open_menu_item(s, group, idx, after=1.0):
     """MENU > group > item idx (paged: 5 rows a page) - an action item opens its screen"""
-    menu_key(s); tap(s, *MENU_TILE[group])
+    menu_key(s); menu_group(s, group)
     for _ in range(idx // 5): tap(s, *GROUP_NEXT)
-    tap(s, *list_row(idx % 5), after=after)
+    tap(s, *group_row(idx % 5), after=after)

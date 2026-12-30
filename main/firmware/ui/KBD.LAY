@@ -40,7 +40,7 @@ key    c23    266 168 44  46 bind=kbd.key:23 tap=kbd.key:23
 key    c24    314 168 44  46 bind=kbd.key:24 tap=kbd.key:24
 key    c25    362 168 44  46 bind=kbd.key:25 tap=kbd.key:25
 key    del    410 168 68  46 text=DEL tap=kbd.del font=label
-key    page   2   219 68  46 bind=kbd.page tap=kbd.page font=label
-key    space  74  219 188 46 text=SPACE tap=kbd.space font=label
-key    cancel 266 219 104 46 text=CANCEL tap=edit.cancel font=label
-key    ok     374 219 104 46 text=OK tap=edit.ok font=label style=ctx
+key    page   2   238 68  32 bind=kbd.page tap=kbd.page font=label
+key    space  74  238 188 32 text=SPACE tap=kbd.space font=label
+key    cancel 266 238 104 32 text=CANCEL tap=edit.cancel font=label
+key    ok     374 238 104 32 text=OK tap=edit.ok font=label style=ctx

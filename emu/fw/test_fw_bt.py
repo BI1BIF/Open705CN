@@ -444,7 +444,7 @@ def t_menu():
     s = rx_session((), model=lambda m: (setattr(m, "pin_peer", True), setattr(m, "pin", FIX_PIN.encode())))
     m = s.bt
     s.run_for(0.5)
-    U.menu_key(s); U.tap(s, *U.MENU_TILE[12])
+    U.menu_key(s); U.menu_group(s, 12)
     r = U.rows(s)
     want = ["MENU > Bluetooth (1/2)", "Bluetooth off", "Name (module's own)", "PIN (none)", "Control read only", "CI-V PTT off"]
     ok(U.screen(s) == "GROUP" and r[:6] == want, "Bluetooth rows %r" % r[:6], bad)
@@ -838,7 +838,7 @@ def t_hs_menu():
     bad = []
     s = rx_session(profile(), model=hfp)
     ok(wait_ready(s), "not READY", bad)
-    U.menu_key(s); U.tap(s, *U.MENU_TILE[12]); U.tap(s, *U.GROUP_NEXT)
+    U.menu_key(s); U.menu_group(s, 12); U.tap(s, *U.GROUP_NEXT)
     r = U.rows(s)
     ok(r[0] == "MENU > Bluetooth (2/2)" and r[2].startswith("Headset"), "Bluetooth page 2 %r" % r[:3], bad)
     U.tap(s, *U.list_row(1))

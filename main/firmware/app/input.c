@@ -11,6 +11,8 @@
  * (push: shift <-> width, held: PBT clear); MULTI turns / pushes select and apply in the BAND / MENU lists, elsewhere the MULTI menu
  * is not available yet. v12: transmit only through radio.c rad_tx_* / rad_mic_ptt (the RT-core API). */
 #include "ui.h"
+#include "owner_digi.h"
+#include "owner_cw.h"
 #include "map.h"                                   /* 20261218: the map (aprsview.c) */
 static int clip_bins(void);
 
@@ -45,12 +47,44 @@ uint32_t rad_n_keyreq;                      /* key requests sent to the sub-CPU 
 uint8_t  rad_scope_bins[MIF_SCOPE_BINS];    /* the last panorama frame (tests) */
 uint32_t rad_scope_frames;                  /* frames received */
 
+static int press_screen, press_group, press_page;
+static unsigned press_offer;
+#define BETA_HOLD_MS 1500u
+static uint8_t query_down;
 static uint8_t fresh, full_pending = 1, enc_prev, pressed, long_done;
+#if defined(BI_FLOW_LAB) || defined(BI_LAN_REPLAY) || defined(BI_FIELD31)
+unsigned bi_hold_pct;
+static int install_down;
+static void install_clear(void)
+{
+    install_down=0;
+    if (bi_hold_pct) { bi_hold_pct=0; fresh=1; }
+}
+#endif
+
+
 static uint16_t keys_prev;                  /* (16 key bits: M.SCOPE .. XFC are bits 8..15) */
 static uint32_t t_press, t_rep;
 static int enc_a, enc_b, enc_c, dial_acc, dial_last, req_x, req_y, multi_acc, press_w = -1;
 static uint32_t t_draw, t_keys, t_kfn, t_mdraw;
 
+/* Touch, release validation, text export and paint share one geometry. */
+static struct uiscr *active_layout(void)
+{
+    return &ui_scr[bi_list_layout() ? SC_MENU : ui_cur];
+}
+static int press_valid(void)
+{
+    if (ui_cur != press_screen || press_w >= active_layout()->n) return 0;
+    if ((ui_cur == SC_MENU || ui_cur == SC_GROUP) && press_page != rad_menu_page) return 0;
+    if (ui_cur == SC_GROUP && press_group != set_grp) return 0;
+    /* A changing offer invalidates the download gesture, never BACK. */
+    if (bi_update_page() && press_w>=0) {
+        struct uiw *w=&active_layout()->w[press_w];
+        if (w->type==W_LIST && (req_y-w->y)/(w->h/w->rows)==1) return press_offer==bi_offer;
+    }
+    return 1;
+}
 static int draw_ok(void) { return ui_lcd_ok && !ui_hold; }
 
 void rad_knobs_off(void) { }                /* (M1.5: the RT-core owns the encoders and opens them while PWRS is held) */
@@ -68,7 +102,7 @@ void rad_knobs_off(void) { }                /* (M1.5: the RT-core owns the encod
 int rad_zoom_events;                        /* zoom changes by gestures (tests) */
 static struct { uint8_t down, armed; int n, x0, y0, xl, yl, sx, sy, sn, ay, applied; uint32_t t0; } sk;
 static uint32_t t_lasttap; static int x_lasttap = -1000;
-static void zoom_by(int steps)              /* + = narrower (zoom in), over all 9 spans (2 MHz .. 6 kHz; above 25 MHz from 250 kHz) */
+static void zoom_by(int steps)              /* + = narrower (zoom in), over all 9 spans (2 MHz .. 6 kHz) */
 {
     int span = rad_span_of_level(rad_zoom_level(rad_span) + steps);
     if (span == rad_span) return;
@@ -85,7 +119,8 @@ static void scope_tune(int x)
     df = (int)((int64_t)((x - sx) * MIF_SCOPE_BINS / sw - MIF_SCOPE_BINS / 2) * rad_span_hz(rad_span) / MIF_SCOPE_BINS);   /* the bin under the pen */
     f = (uint32_t)((int)rad_hz + df);
     f = (f + stp / 2) / stp * stp;                                  /* snap to the step */
-    rad_set_freq(f);
+    uint32_t old=rad_hz;
+    if(!rad_set_freq(f))bi_plan_tune(old);
     rad_say("tuned from the scope to %u Hz", f);              /* (after the retune: it clears the line) */
 }
 static void stroke_sample(int x, int y)
@@ -102,6 +137,7 @@ static void stroke_end(void)
     sk.down = 0;
     if (sk.armed) return;                                           /* a zoom drag: done */
     if (t - sk.t0 >= SC_HOLD_MS) return;                            /* held still without dragging: nothing */
+    if (sk.yl-sk.y0<10 && sk.y0-sk.yl<10 && bi_plan_tap(x,sk.y0)) { t_lasttap=0;x_lasttap=-1000;return; }
     if (t - t_lasttap < SC_DBL_MS && x - x_lasttap < 32 && x_lasttap - x < 32) { zoom_by(1); t_lasttap = 0; x_lasttap = -1000; return; }
     scope_tune(x);
     t_lasttap = t; x_lasttap = x;
@@ -122,12 +158,70 @@ static void stroke_poll(uint32_t t)
         if (steps != sk.applied) { zoom_by(steps - sk.applied); sk.applied = steps; fresh = 1; }
     }
 }
-void m_radio_move(int x, int y) { if (sk.down) stroke_sample(x, y); }
+/* The first row of either built-in list checks updates. Use its actual hit
+ * rectangle; a drag out and back must never become a hidden Beta query. */
+static int query_hit(int x,int y)
+{
+    if (press_w < 0 || !press_valid() || rad_menu_page || ui_hold ||
+        !(bi_system_page() || bi_update_page()) || ui_scr[SC_GROUP].sd ||
+        (bi_system_page() && !bi_list_layout())) return 0;
+    const struct uiw *w=&active_layout()->w[press_w];
+    return w->type==W_LIST && w->rows && x>=w->x && x<w->x+w->w &&
+           y>=w->y && y<w->y+w->h/w->rows;
+}
+void m_radio_move(int x, int y)
+{
+    if(tap45_active() && !tap45_inside(x,y)){
+        tap45_end();
+        if (press_w>=0 && press_valid() && (active_layout()->w[press_w].type==W_TILE ||
+            active_layout()->w[press_w].type==W_KEY)) pressed=0;
+    }
+    if(av_active()){pressed=query_down=0;av_touch(x,y,1);return;}
+    if (query_down) {
+        if (!query_hit(x,y)) pressed=query_down=0;
+        return;
+    }
+#if defined(BI_FLOW_LAB) || defined(BI_LAN_REPLAY) || defined(BI_FIELD31)
+    if (install_down) {
+        /* A slide out cancels for the rest of this contact, even on re-entry. */
+        if (!press_valid() || x<359 || x>=470 || y<238 || y>=270) {
+            pressed=0;
+            install_clear();
+        }
+        return;
+    }
+#endif
+    if (pressed && owner_ft_cancel_drag(req_x,req_y,x,y)) pressed=0;
+    if (pressed && cwv_cancel_drag(req_x,req_y,x,y)) pressed=0;
+    if (pressed && owner_list_kind()) {
+        /* Picture and QUICK draw 60 px rows. Do not split them again at
+           the 48 px boundaries of the generic MENU underneath. */
+        if (!press_valid() || owner_list_hit(req_x,req_y)!=owner_list_hit(x,y)) pressed=0;
+        return;
+    }
+    if (pressed && (ui_cur==SC_FUNC || ui_cur==SC_MENU || ui_cur==SC_GROUP || ui_cur==SC_CHOICE) && press_w>=0) {
+        if (!press_valid()) { pressed=0; return; }
+        struct uiw *w=&active_layout()->w[press_w];
+        if (x<w->x || x>=w->x+w->w || y<w->y || y>=w->y+w->h) pressed=0;
+        else if (w->type==W_LIST && w->rows>0 && w->h>=w->rows &&
+                 (req_y-w->y)/(w->h/w->rows)!=(y-w->y)/(w->h/w->rows)) pressed=0;
+    }
+    if (sk.down) stroke_sample(x,y);
+}
 
 /* ------------------------------------------------------------------ touch: the widget under the pen */
 static int hit(int x, int y)                /* the topmost widget of the screen that does something, -1 none */
 {
-    struct uiscr *s = &ui_scr[ui_cur];
+    struct uiscr *s = active_layout();
+    /* WFM paints one cap across the normal inter-key gap. */
+    if (rad_mode==MIF_WFM && !s->sd && (ui_cur==SC_MAIN || ui_cur==SC_SCOPE || ui_cur==SC_DUAL ||
+        ui_cur==SC_ANALOG || ui_cur==SC_MODE || ui_cur==SC_FIL || ui_cur==SC_BAND)) {
+        for (int i=0;i<s->n;i++) {
+            struct uiw *w=&s->w[i];
+            if (w->bind==B_MODE && x>=w->x && x<w->x+(ui_cur==SC_ANALOG?138:142) &&
+                y>=w->y && y<w->y+w->h) return i;
+        }
+    }
     for (int i = s->n - 1; i >= 0; i--) {
         struct uiw *w = &s->w[i];
         int act = w->tap || w->hold || w->type == W_FREQ || w->type == W_LIST || w->type == W_SCOPE || w->type == W_METER || w->type == W_NEEDLE || w->type == W_DECO;
@@ -139,13 +233,15 @@ int ui_last_touch[6] = { -1, -1, -1, -1, -1, -1 }; const char *ui_last_touch_tex
 int ui_tx_touch_stops;                     /* v04: touches that stopped a transmission (tests) */
 void m_radio_touch(int x, int y)
 {
+    if(av_active()){pressed=query_down=0;av_touch(x,y,0);return;}
     int i;
+    query_down=0;
     if (rad_tx_src != 2 && rad_tx_src != 4 && rad_tx_stop_any()) { ui_tx_touch_stops++; pressed = 0; sk.down = 0; fresh = 1; return; }   /* v04 (owner: a TUNE that could not be stopped): ANY touch while transmitting (TUNE, the screen, CALL, break-in; not the mic PTT's voice) stops it and does nothing else */
     if (rad_mpop) { rad_mpop_close(); fresh = 1; return; }          /* v24: a touch closes the MULTI pop-up (and does nothing else) */
     i = hit(x, y);
-    ui_last_touch[0] = x; ui_last_touch[1] = y; ui_last_touch[2] = ui_cur; ui_last_touch[3] = i; ui_last_touch[4] = i >= 0 ? ui_scr[ui_cur].w[i].type : -1; ui_last_touch[5] = i >= 0 ? ui_scr[ui_cur].w[i].tap : -1;
-    ui_last_touch_text = i >= 0 ? ui_scr[ui_cur].w[i].text : "";
-    if (i >= 0 && ui_scr[ui_cur].w[i].type == W_SCOPE) {
+    ui_last_touch[0] = x; ui_last_touch[1] = y; ui_last_touch[2] = ui_cur; ui_last_touch[3] = i; ui_last_touch[4] = i >= 0 ? active_layout()->w[i].type : -1; ui_last_touch[5] = i >= 0 ? active_layout()->w[i].tap : -1;
+    ui_last_touch_text = i >= 0 ? active_layout()->w[i].text : "";
+    if (i >= 0 && active_layout()->w[i].type == W_SCOPE) {
         if (!rad_scope) {                                           /* "SCOPE off - tap to start" (our IF-DSP), else why not */
             if (rad_on && rad_own_dsp()) rad_scope_strip();
             else if (rad_on) rad_say("SCOPE: needs our IF-DSP program (dsp= in RADIO.CFG, MENU > System)");
@@ -156,17 +252,45 @@ void m_radio_touch(int x, int y)
         sk.down = 1; sk.t0 = ms_now(); sk.x0 = sk.xl = x; sk.y0 = sk.yl = y; sk.n = 1;
         return;
     }
+#if defined(BI_FLOW_LAB) || defined(BI_LAN_REPLAY) || defined(BI_FIELD31)
+    install_down = bi_install_ready() && i>=0 && active_layout()->w[i].tap==A_CFG_SAVE;
+#endif
+    press_screen = ui_cur;
+    press_group = set_grp; press_page = rad_menu_page; press_offer = bi_offer;
     pressed = 1; long_done = 0; t_press = ms_now(); req_x = x; req_y = y; press_w = i;
+    query_down=query_hit(x,y);
+    if (query_down && bi_update_page() && bi_ota_busy()) pressed=query_down=0;
+    if (pressed && draw_ok()) tap45_begin(x,y,i>=0 ? &active_layout()->w[i] : 0);
 }
 static void widget_act(int i, int x, int y, int is_long)
 {
     struct uiw *w;
     extern const char *ui_na_text;
-    if (i < 0 || i >= ui_scr[ui_cur].n) return;
-    w = &ui_scr[ui_cur].w[i];
+    if (cwv_touch(x,y,is_long) || owner_digi_touch(x,y,is_long) || owner_list_touch(x,y,is_long)) {
+        fresh=1;return;
+    }
+    if (i < 0 || i >= active_layout()->n) return;
+    w = &active_layout()->w[i];
+    if (!active_layout()->sd && (ui_is_home(ui_cur) || ui_cur==SC_SCOPE ||
+        ui_cur==SC_BAND || ui_cur==SC_MODE || ui_cur==SC_FIL)) {
+        if (rad_mode==MIF_WFM && (w->bind==B_FILW || w->bind==B_MODE)) {
+            ui_action(A_SHEET,SC_MODE,is_long); fresh=1; return;
+        }
+        if (w->bind==B_RDS || w->bind==B_KNOB) {
+            int action=w->bind==B_RDS?bi_status_action(x,is_long):A_KNOB_NEXT;
+            if (action==A_KNOB_NEXT) {
+                rad_kfn=w->bind==B_KNOB?RAD_KF_SQL:RAD_KF_AF;
+                t_kfn=ms_now(); rad_knob_t=t_kfn|1;
+                if (rad_on) rad_pop(kfn_pop());
+            } else if (action!=A_NONE) ui_action(action,0,is_long);
+            fresh=1; return;
+        }
+    }
     if (w->type == W_LIST) {                                        /* a menu row: left third = -, else + */
         int k = (y - w->y) / (w->h / w->rows), it = rad_menu_page * w->rows + k;
-        if (is_long || k >= w->rows || it >= rad_menu_count()) return;
+        if (is_long || k < 0 || k >= w->rows) return;
+        if (ui_cur == SC_MENU) { ui_action(A_GROUP_OPEN,bi_group_at(it),0); fresh=1; return; }
+        if (it >= rad_menu_count()) return;
         rad_sel = it;
         rad_menu_do(it, x < w->x + w->w / 3 ? -1 : 1);
     } else if (w->type == W_DECO) {                                 /* 20261219: the decode list (CW: a row = that station, cwview.c) */
@@ -190,10 +314,30 @@ static void widget_act(int i, int x, int y, int is_long)
 }
 void m_radio_release(void)
 {
+    tap45_end();
+    if(av_active()){pressed=query_down=0;av_touch(0,0,2);return;}
+    if (query_down) {
+        int ok=pressed && query_hit(req_x,req_y);
+        pressed=query_down=0;
+        if (ok) bi_ota_query(ms_now()-t_press>=BETA_HOLD_MS);
+        return;
+    }
+#if defined(BI_FLOW_LAB) || defined(BI_LAN_REPLAY) || defined(BI_FIELD31)
+    if (install_down) {
+        uint32_t elapsed=ms_now()-t_press;
+        int ok=pressed && press_valid() && press_offer==bi_offer && bi_install_ready() &&
+               elapsed>=2000u && elapsed<15000u && bi_hold_pct==100;
+        pressed=0;
+        install_clear();
+        if (ok) bi_install_release();
+        return;
+    }
+#endif
     if (sk.down) { stroke_end(); fresh = 1; return; }
     if (!pressed) return;
     pressed = 0;
-    if (!long_done) widget_act(press_w, req_x, req_y, 0);
+    if (bi_pair_choice() && ms_now()-t_press>=LONG_MS) return;
+    if (!long_done && press_valid()) widget_act(press_w, req_x, req_y, 0);
 }
 
 /* ------------------------------------------------------------------ the physical keys (docs/UI_PHYSICAL_KEYS.md: key bitmap of the
@@ -219,29 +363,32 @@ static const struct pkey pkeys[16] = {
     { "XFC", A_NONE, A_NONE, 0 },                                   /* 15: held = listen on the transmit frequency (20261218: ui_key_event, PRESS / RELEASE) */
 };
 int rad_pkey_last = -1;                     /* the last physical key acted on (tests) */
-/* v97 (owner 2026-12-22): M.SCOPE short press cycles the view screens MAIN -> SCOPE -> METER -> ANALOG -> DUAL -> MAIN (from the one shown
- * to the next; SCOPE skipped while the panorama is off), with the screen's name as a message; from any other screen: SCOPE as before
- * (the panorama started first; the message says why when it cannot be) */
+/* Keep M.SCOPE independent of the selected startup page. Other screens
+ * retain the normal scope action, including starting the panorama. */
 static void scope_cycle(void)
 {
-    static const uint8_t cyc[5] = { SC_MAIN, SC_SCOPE, SC_METER, SC_ANALOG, SC_DUAL };
-    static const char *const nm[5] = { "MAIN", "SCOPE", "METER", "ANALOG", "DUAL" };
+    static const uint8_t cyc[] = { SC_MAIN, SC_SCOPE, SC_ANALOG, SC_DUAL };
+    const int count = (int)(sizeof cyc / sizeof cyc[0]);
     int i = 0;
-    while (i < 5 && cyc[i] != ui_cur) i++;
-    if (i == 5) { ui_action(A_SCOPE, 0, 0); if (ui_cur == SC_SCOPE) rad_say("SCOPE"); return; }
-    i = (i + 1) % 5;
-    if (cyc[i] == SC_SCOPE && !rad_scope) i = (i + 1) % 5;
+    while (i < count && cyc[i] != ui_cur) i++;
+    if (i == count) { ui_action(A_SCOPE, 0, 0); if (ui_cur == SC_SCOPE) rad_say("SCOPE"); return; }
+    i = (i + 1) % count;
+    if (cyc[i] == SC_SCOPE && !rad_scope) i = (i + 1) % count;
     ui_go(cyc[i]); ui_stack_clear();
-    rad_say("%s", nm[i]);
+    rad_say("%s", ui_scr_name[cyc[i]]);
 }
 static void pkey_act(int bit, int is_long)
 {
     extern const char *ui_na_text;
     const struct pkey *k = &pkeys[bit];
     rad_pkey_last = bit;
+    if (bit==1 && !is_long && cwv_pick()) return;
     if (bit == 0) {                                                 /* TWIN PBT push */
-        if (is_long) { if (rad_on) rad_pbt_reset(); rad_say("PBT clear"); }
-        else { rad_pbt_fn = !rad_pbt_fn; rad_say("PBT knob: %s", rad_pbt_fn ? "WIDTH" : "SHIFT"); if (rad_on) rad_pop(rad_pbt_fn ? 5 : 4); }
+        if (is_long) { if (rad_on) rad_pbt_reset(); rad_say("PBT clear"); if (rad_on) rad_pop(rad_mode==MIF_AM || rad_pbt_fn ? 5 : 4); }
+        else if (rad_mode==MIF_AM || rad_mode==MIF_FM || rad_mode==MIF_DV || rad_mode==MIF_WFM) {
+            if (rad_on) rad_pop(5);
+        }
+        else { rad_pbt_fn = !rad_pbt_fn; rad_say("PBT knob: %s", rad_pbt_fn ? "WIDTH" : "SHIFT"); if (rad_on) rad_pop(rad_mode==MIF_AM || rad_pbt_fn ? 5 : 4); }
     } else if (bit == 1 && !is_long && (ui_cur == SC_BAND || ui_cur == SC_MENU || ui_cur == SC_GROUP || ui_cur == SC_EDIT || ui_cur == SC_CHOICE || ui_cur == SC_KBD)) {   /* MULTI push in a list = apply (v04: on the keyboard = OK) */
         if (ui_cur == SC_BAND) ui_action(A_BAND_GO, rad_sel, 0);
         else if (ui_cur == SC_MENU) ui_action(A_GROUP_OPEN, rad_sel, 0);
@@ -256,12 +403,16 @@ static void pkey_act(int bit, int is_long)
     else if (bit == 1 && is_long) { if (rad_rit || rad_dtx) rad_shift_set(0); else rad_say("CLR: RIT / dTX are off"); }   /* 20261218: MULTI held = CLR (stock) */
     else if (bit == 2) { if (!rad_on) rad_say("RIT: the receiver is off"); else if (is_long) rad_dtx_set(!rad_dtx); else rad_rit_set(!rad_rit); }   /* 20261218: RIT / held dTX */
     else if (bit == 10 && rad_mpop) rad_mpop_close();               /* v24: EXIT closes the MULTI pop-up */
+    else if (bit == 10 && aprsv_notice) aprsv_back();
     else if (bit == 10 && ui_cur == ui_home) { }                     /* EXIT on the home screen: nothing to leave */
     else if (bit == 4 && is_long) rad_mute_toggle();   /* owner 2026-12-16: AF/RF/SQL held = MUTE on / off */
     else if (bit == 13 && ui_cur == SC_PMR && !is_long) pmr_scan_key();   /* 20261218: SCAN on the PMR screen = the channel scan */
     else if (bit == 8 && is_long) ui_go(ui_cur == SC_DIGI ? ui_home : SC_DIGI);   /* M3: M.SCOPE held = the DIGI screen (FT8 decoder); again = home */
     else if (bit == 8) scope_cycle();                               /* v97: M.SCOPE short = the next view screen */
-    else if (bit == 14) ui_go(is_long ? (ui_cur == SC_MAP ? ui_home : SC_MAP) : (ui_cur == SC_APRS ? ui_home : SC_APRS));   /* 20261218: MPAD = APRS, held = MAP (again = home) */
+    else if (bit == 14) {
+        if (ui_cur==(is_long?SC_MAP:SC_APRS)) ui_go(ui_home);
+        else aprsv_open(is_long?5:0);
+    }   /* 20261218: MPAD = APRS, held = MAP (again = home) */
     else {
         int a = is_long ? k->la : k->a;
         ui_na_text = is_long && k->lna ? k->lna : k->label;
@@ -281,9 +432,16 @@ static uint16_t k_eaten;                    /* v04: panel keys whose press stopp
 int ui_keys_seen;                           /* panel key edges taken (tests) */
 void ui_key_event(const struct o705_key *k)
 {
+    if (query_down && k->action==O705_KEY_PRESS) pressed=query_down=0;
+    if(av_active() && k->code!=O705_KEY_POWER) {
+        if(k->code>=O705_KEY_PANEL && k->code<O705_KEY_PANEL+16u && k->action==O705_KEY_RELEASE)
+            av_key(k->code-O705_KEY_PANEL);
+        return;
+    }
     if (k->code == O705_KEY_POWER) {
+        if(av_active())av_close();
         if (rad_tx_stop_any() && k->action != O705_KEY_HOLD) { fresh = 1; return; }   /* v04: POWER stops a transmission first (held 2 s: still the power-off) */
-        if (k->action == O705_KEY_HOLD) { rad_say("power off ..."); app_cmd(O705_MSG_POWER_OFF, 0, 0, 0); }   /* v08: deep standby */
+        if (k->action == O705_KEY_HOLD) { owner_before_power(); app_cmd(O705_MSG_POWER_OFF, 0, 0, 0); }   /* v08: deep standby */
         else rad_say("POWER: hold to switch off");
         fresh = 1;
         return;
@@ -319,8 +477,24 @@ void ui_key_event(const struct o705_key *k)
 static uint32_t t_touch;
 void ui_touch_event(const struct o705_touch *e)
 {
-    static uint8_t was_down;
-    if (!was_down && aprsv_touch(e)) return;                       /* 20261218: a stroke on the map = pan / pick (aprsview.c) */
+    static uint8_t was_down, sliding;
+    if (sliding || (!was_down && e->down && bi_rail_edit() && e->x>=8 && e->x<472 &&
+                    e->y>=BL_Y-BL_TOUCH && e->y<BL_Y+BL_TOUCH)) {
+        if (!sliding) sliding=1;
+        if (!e->down) sliding=0;
+        else if (!bi_rail_edit()) sliding=2;
+        else if (sliding==1) { bi_rail_drag(e->x); t_touch=ms_now(); }
+        return;
+    }
+    static int custom45;
+    if (!was_down && aprsv_touch(e)) {
+        if (!e->down){custom45=0;tap45_end();}
+        else if(!custom45){custom45=1;tap45_begin(e->x,e->y,0);}
+        else if (!tap45_inside(e->x,e->y))tap45_end();
+        return;
+    }
+    if(custom45){custom45=0;tap45_end();}
+
     if (e->down) {
         if (was_down) m_radio_move(e->x, e->y);                     /* every sample of a stroke (drag gestures) */
         else { was_down = 1; m_radio_touch(e->x, e->y); }
@@ -333,6 +507,9 @@ void ui_touch_event(const struct o705_touch *e)
 static int knob_main, knob_b, knob_a, knob_c;
 void ui_knob_event(const struct o705_knob *k)
 {
+    if(av_active()){if(k->id==O705_KNOB_MULTI || k->id==O705_KNOB_MAIN)av_knob(k->delta);else if(k->id==O705_KNOB_AF)rad_set_af(rad_af+k->delta);return;}
+    if (k->id==O705_KNOB_MAIN && (ui_cur==SC_MAP || ui_cur==SC_APRS)) return;
+    if ((query_down || owner_list_kind() || ui_cur==SC_FUNC || ui_cur==SC_MENU || ui_cur==SC_GROUP || ui_cur==SC_CHOICE) && k->id==O705_KNOB_MULTI && k->delta) pressed=query_down=0;
     if (k->id == O705_KNOB_MAIN) knob_main += k->delta;            /* tuning steps (the RT-core divided by dialdiv) */
     else if (k->id == O705_KNOB_AF) knob_b += k->delta;            /* DIAL-B counts */
     else if (k->id == O705_KNOB_PBT) knob_a += k->delta;           /* DIAL-A counts */
@@ -342,37 +519,69 @@ void ui_knob_event(const struct o705_knob *k)
 /* ------------------------------------------------------------------ MULTI, dial, knobs, keys */
 void rad_ui_input(uint32_t t)
 {
-    if (pressed && !long_done && t - t_press >= (press_w >= 0 && press_w < ui_scr[ui_cur].n && ui_scr[ui_cur].w[press_w].hold == A_TUNE ? TUNE_HOLD_MS : LONG_MS)) { long_done = 1; t_rep = t; widget_act(press_w, req_x, req_y, 1); }   /* (v04: TUNE needs a 1 s hold) */
+    if(av_active()){pressed=query_down=knob_main=knob_a=knob_b=knob_c=0;return;}
+    if (pressed && (!press_valid() || (query_down && !query_hit(req_x,req_y))))
+        pressed=query_down=0;
+    if(!pressed && tap45_active() && ui_cur!=SC_MAP && ui_cur!=SC_APRS && !aprsv_notice) tap45_end();
+#if defined(BI_FLOW_LAB) || defined(BI_LAN_REPLAY) || defined(BI_FIELD31)
+    if (install_down) {
+        uint32_t elapsed=ms_now()-t_press;
+        if (!pressed || !bi_install_ready() || bi_offer!=press_offer || elapsed>=15000u) {
+            pressed=0;
+            install_clear();
+        } else {
+            unsigned progress=elapsed>=2000u?100u:elapsed/20u;
+            if (bi_hold_pct!=progress) { bi_hold_pct=progress; fresh=1; }
+        }
+    }
+#endif
+    /* A held language or VFO button does not toggle until release. */
+    int on_release = owner_list_kind() || owner_ft_release(req_y) || (pressed && press_w >= 0 && (ui_cur == SC_MENU || ui_cur == SC_FUNC || ui_cur == SC_GROUP || active_layout()->w[press_w].tap == A_LANGUAGE ||
+                     (ui_cur == SC_MAIN && active_layout()->w[press_w].tap == A_VFO_SWAP)));
+    /* The main-loop timestamp can predate the DOWN event handled during
+       this iteration. A negative delta must never count as a held key. */
+    if (pressed && (int32_t)(t-t_press)<0) t=t_press;
+    if (pressed && (ui_cur==SC_CHOICE || ui_cur==SC_EDIT || ui_cur==SC_BAND ||
+            ui_cur==SC_GPS || ui_cur==SC_MOTION) && press_w>=0 && !active_layout()->w[press_w].hold &&
+            active_layout()->w[press_w].tap!=A_EDIT_INC && active_layout()->w[press_w].tap!=A_EDIT_DEC) on_release=1;
+    if (pressed && !on_release && !long_done && t - t_press >= (press_w >= 0 && press_w < active_layout()->n && active_layout()->w[press_w].hold == A_TUNE ? TUNE_HOLD_MS : cwv_active()?1000u:LONG_MS)) { long_done = 1; t_rep = t; widget_act(press_w, req_x, req_y, 1); }   /* (v04: TUNE needs a 1 s hold) */
     else if (pressed && long_done && press_w >= 0 && t - t_rep >= 120u) {   /* the editor's - / + held (v04: the keyboard's DEL): auto-repeat */
-        const struct uiw *w = &ui_scr[ui_cur].w[press_w];
-        if (press_w < ui_scr[ui_cur].n && (w->tap == A_EDIT_INC || w->tap == A_EDIT_DEC || w->tap == A_KBD_DEL)) { t_rep = t; ui_action(w->tap, 0, 0); fresh = 1; }
+        const struct uiw *w = &active_layout()->w[press_w];
+        if (press_w < active_layout()->n && (w->tap == A_EDIT_INC || w->tap == A_EDIT_DEC || w->tap == A_KBD_DEL)) { t_rep = t; ui_action(w->tap, 0, 0); fresh = 1; }
     }
     stroke_poll(t);
     if (knob_main) {
         int steps = knob_main; knob_main = 0;
-        if (!rad_overlay && rad_on) rad_tune_by(steps);             /* (the dial tunes on the home / SCOPE screens only) */
+        if ((!rad_overlay || cwv_active()) && rad_on && ui_cur!=SC_MAP && ui_cur!=SC_APRS) rad_tune_by(steps);             /* (the dial tunes on the home / SCOPE screens only) */
         else if (ui_cur == SC_PMR && rad_on) pmr_step(steps);   /* 20261218: the PMR screen: one channel a step (no free tuning) */
     }
     if (knob_b) { int a = knob_b; knob_b = 0; if (rad_on) { rad_knob(a); t_kfn = t; rad_knob_t = ms_stamp_of(t); rad_pop(kfn_pop()); } fresh = 1; }
-    if (knob_a) { int a = knob_a; knob_a = 0; if (!rad_overlay && rad_on) { rad_pbt_knob(a); rad_pop(rad_pbt_fn ? 5 : 4); } fresh = 1; }   /* TWIN PBT: shift / width */
+    if (knob_a) { int a = knob_a; knob_a = 0; if ((!rad_overlay || cwv_active()) && rad_on) { rad_pbt_knob(a); rad_pop(rad_mode==MIF_AM || rad_pbt_fn ? 5 : 4); } fresh = 1; }   /* TWIN PBT: shift / width */
     if (knob_c) {                                                   /* MULTI: the selection of a list; elsewhere its pop-up (v24) */
         int a = knob_c;
         knob_c = 0;
-        if (ui_cur == SC_BAND) { int d = a > 0 ? 1 : -1; for (int k = 0; k < (a > 0 ? a : -a); k++) rad_sel = xvtr_sheet_next(rad_sel, d); }   /* (20261218v30: + the TRV bands) */
-        else if (ui_cur == SC_MENU) { int n = set_ngroups(); rad_sel = (rad_sel + a % n + n) % n; }
-        else if (ui_cur == SC_GROUP) { int n = rad_menu_count(); if (n) { rad_sel = (rad_sel + a % n + n) % n; rad_menu_page = rad_sel / 5; } }
+        if (cwv_knob(a)) { }
+        else if (ui_cur == SC_BAND) { int d = a > 0 ? 1 : -1; for (int k = 0; k < (a > 0 ? a : -a); k++) rad_sel = ui_scr[SC_BAND].sd ? xvtr_sheet_next(rad_sel,d) : (rad_sel+15+d)%15; }   /* (20261218v30: + the TRV bands) */
+        else if (ui_cur == SC_MENU) bi_menu_turn(a);
+        else if (ui_cur == SC_GROUP) { int n = rad_menu_count(); if (n) { rad_sel = (rad_sel + a % n + n) % n; rad_menu_page = rad_sel / owner_list_rows(); } }
         else if (ui_cur == SC_EDIT) for (int k = 0; k < (a > 0 ? a : -a); k++) set_edit_step(a > 0 ? 1 : -1);   /* every detent */
         else if (ui_cur == SC_CHOICE) {                             /* the choice list: MULTI moves the selection (taken at once) */
             int n = rad_menu_count(), s2 = rad_sel + a;
             s2 = s2 < 0 ? 0 : s2 >= n ? n - 1 : s2;
             rad_sel = s2; rad_menu_page = s2 / 5; rad_menu_do(s2, 1);
         }
-        else if (ui_cur == SC_MODE) rad_sel = (rad_sel + a % (MIF_NMODES + 1) + MIF_NMODES + 1) % (MIF_NMODES + 1);   /* (20261218: + the PMR tile; v97: the METER tile removed - M.SCOPE cycles the view screens) */
+        else if (ui_cur == SC_MODE) {
+            int n=ui_scr[SC_MODE].sd ? MIF_NMODES+1 : OWNER_MODE_N;
+            rad_sel=(rad_sel+a%n+n)%n;
+        }   /* (20261218: + the PMR tile; v97: the METER tile removed - M.SCOPE cycles the view screens) */
         else if (ui_cur == SC_PMR) pmr_step(a);                        /* 20261218: MULTI = the channel on the PMR screen */   /* 20261218: the pickers */
         else if (ui_cur == SC_FIL) rad_sel = (rad_sel + a % 3 + 3) % 3;
         else if (ui_cur == SC_DGMODE) { int nd = dgv_ntiles(); rad_sel = (rad_sel + a % nd + nd) % nd; }   /* (20261218: every decoder, paged 10 a page) */
         else if (ui_cur == SC_DGSUB) rad_sel = (rad_sel + a % 12 + 12) % 12;   /* v27: the 12 Q65 period / submodes */   /* 20261218: the decoder picker (7 decoders) */
-        else if (ui_cur == SC_FUNC) rad_sel = (rad_sel + a % RAD_FN_N + RAD_FN_N) % RAD_FN_N;   /* v24: the FUNCTION tile selection */
+        else if (ui_cur == SC_FUNC) {
+            int n=RAD_FN_N+(ui_scr[SC_FUNC].sd?0:2);
+            rad_sel=(rad_sel+a%n+n)%n;
+        }   /* v24: the FUNCTION tile selection */
         else if (aprsv_knob(a)) { }                                 /* 20261218: MULTI on the map = zoom */
         else if (ui_cur == ui_home || ui_cur == SC_SCOPE || ui_is_home(ui_cur)) { if (rad_mpop) rad_mpop_turn(a); else rad_multi_tune(a); }   /* v02: pop-up open = its value; closed = tune by the MULTI step (a turn never opens it) */
         else rad_say("MULTI: nothing to set on this screen");
@@ -384,10 +593,12 @@ void rad_ui_input(uint32_t t)
 
 /* ------------------------------------------------------------------ meters (m_meter.h): every needle integrated at a fixed 100 Hz */
 int rad_meter_sel = MT_S, rad_meter_style, rad_meter_dyn = MDYN_ANALOG, rad_pep;
-/* 20261216v05 (owner, radio v04: the S-meter did not switch to the power meter): the meter SHOWN - while transmitting (EV_TX_STATE 2) the
- * S-meter choice shows Po (ICOM's behaviour), any other choice its own TX meter; back to S at the un-key. rad_meter_sel (the operator's
- * choice) is never changed for it: every drawing / text path reads this. */
-int rad_meter_shown(void) { return rad_tx_st == 2 && rad_meter_sel == MT_S ? MT_PO : rad_meter_sel; }
+/* Home faces always return to S. The persisted selection names their TX partner. */
+int rad_meter_shown(void) {
+    int home=ui_is_home(ui_cur)||ui_cur==SC_SCOPE;
+    if(home && !ui_scr[ui_cur].sd && rad_tx_st!=2) return MT_S;
+    return rad_tx_st==2 && rad_meter_sel==MT_S ? MT_PO : rad_meter_sel;
+}
 int32_t rad_mval[MT_N];                     /* readings of the meters that have no live source here (the transmit meters: tests only) */
 int rad_needle_pm[MT_N];                    /* needle positions per mille (tests) */
 static struct needle ndl[MT_N];
@@ -508,7 +719,7 @@ static char rt[NROW][LCD_COLS + 1];             /* text_rows builds here, then c
 static void text_rows_build(void)
 {
     char b[96];
-    struct uiscr *s = &ui_scr[ui_cur];
+    struct uiscr *s = active_layout();
     for (int r = 0; r < NROW; r++) rt[r][0] = 0;
     if (ui_cur == SC_BAND) { snprintf_(rt[0], sizeof rt[0], "BAND  tap = go; band in use = next stack"); }
     else if (ui_cur == SC_MODE) snprintf_(rt[0], sizeof rt[0], "MODE  tap = take");             /* 20261218: the pickers of home screen B */
@@ -536,8 +747,10 @@ static void text_rows_build(void)
     }
     else if (ui_cur == SC_MENU) {                                   /* row 0 the title, rows 1.. the groups */
         snprintf_(rt[0], sizeof rt[0], "MENU  %s", set_dirty ? "(changed)" : "");
-        for (int g = 0; g < set_ngroups() && g + 1 < NROW; g++) {
-            set_group_text(g, b, sizeof b);
+        for (int g = 0; g < BI_MENU_ROWS && g + 1 < NROW; g++) {
+            int group=bi_group_at(BI_MENU_ROWS*rad_menu_page+g);
+            if (group<0) break;
+            set_group_text(group, b, sizeof b);
             for (char *p = b; *p; p++) if (*p == '|') *p = ' ';
             snprintf_(rt[g + 1], sizeof rt[g + 1], "%s", b);
         }
@@ -546,9 +759,10 @@ static void text_rows_build(void)
         int n = rad_menu_count();
         if (ui_cur == SC_CHOICE) { char nm[48], v[48], h[64]; set_edit_texts(nm, v, h, 48); snprintf_(b, sizeof b, "CHOOSE %s", nm); }
         else ui_bind_text(B_MENU_PATH, 0, b, sizeof b);
-        snprintf_(rt[0], sizeof rt[0], "%s (%d/%d)", b, rad_menu_page + 1, (n + 4) / 5);
-        for (int k = 0; k < 5; k++) {
-            int i = rad_menu_page * 5 + k; char v[48];
+        int rows=owner_list_rows();
+        snprintf_(rt[0], sizeof rt[0], "%s (%d/%d)", b, rad_menu_page + 1, (n + rows-1)/rows);
+        for (int k = 0; k < rows; k++) {
+            int i = rad_menu_page * rows + k; char v[48];
             if (i >= n) continue;
             rad_menu_val(i, v, sizeof v);
             snprintf_(rt[k + 1], sizeof rt[k + 1], "%s %s", rad_menu_item(i), rad_menu_cur(i) ? "*" : v);   /* (v08: "*" = the current value, drawn accent + bold) */
@@ -612,7 +826,10 @@ static void text_rows_build(void)
     {
         char m[24], kl[48];
         rad_meter_value_text(m, sizeof m);
-        snprintf_(kl, sizeof kl, "%cAF %d %cRF %d %cSQL %d", rad_kfn == RAD_KF_AF ? '>' : ' ', rad_af, rad_kfn == RAD_KF_RF ? '>' : ' ', rad_rf, rad_kfn == RAD_KF_SQL ? '>' : ' ', rad_sql);
+        snprintf_(kl,sizeof kl,"%cAF %d%% %cRF %d%% %cSQL %d%%",
+                  rad_kfn==RAD_KF_AF?'>':' ',rad_percent(rad_af),
+                  rad_kfn==RAD_KF_RF?'>':' ',rad_percent(rad_rf),
+                  rad_kfn==RAD_KF_SQL?'>':' ',rad_percent(rad_sql));
         snprintf_(rt[8], sizeof rt[8], "%s%s %s", rad_meter_shown() != MT_S ? "Meter " : rad_dbm ? "" : "S-meter ", m, kl);
     }
 }
@@ -627,6 +844,7 @@ uint32_t rad_pop_renders;                   /* popup renders (tests) */
 static void popup_draw(uint32_t t)
 {
     static uint32_t psig; static int pmp;
+    if (aprsv_notice && aprsv_notice_draw(t,pressed || sk.down)) { psig=0; return; }
     struct uiscr *p;
     char v[40], nm[40];
     uint32_t sg;
@@ -643,12 +861,17 @@ static void popup_draw(uint32_t t)
     }
     if (rad_mpop) {                                                 /* v24: the rows' texts and the selection */
         sg = 0x9E3779B9u ^ (uint32_t)rad_mpop_sel() * 2654435761u ^ (uint32_t)rad_theme << 24 ^ (uint32_t)ui_cur << 16;
-        for (int r = 0; r < rad_mpop_rows(); r++) { rad_mpop_row(r, nm, v, sizeof v); for (const char *q = v; *q; q++) sg = (sg ^ (uint8_t)*q) * 16777619u; }
+        for (int r = 0; r < rad_mpop_rows(); r++) { rad_mpop_row(r, nm, v, sizeof v); for (const char *q = nm; *q; q++) sg = (sg ^ (uint8_t)*q) * 16777619u; for (const char *q = v; *q; q++) sg = (sg ^ (uint8_t)*q) * 16777619u; }
     } else {
         ui_bind_text(B_POP_VALUE, 0, v, sizeof v); ui_bind_text(B_POP_NAME, 0, nm, sizeof nm);
         sg = (uint32_t)rad_pop_kind * 2654435761u ^ (uint32_t)rad_theme << 24;
         for (const char *q = v; *q; q++) sg = (sg ^ (uint8_t)*q) * 16777619u;
+        for (const char *q = nm; *q; q++) sg = (sg ^ (uint8_t)*q) * 16777619u;
     }
+    if (!rad_mpop && (rad_pop_kind==4 || rad_pop_kind==5)) {
+        sg^=rad_fil+rad_mode*17u+rad_width*521u+((unsigned)rad_shift*8191u);
+    }
+    sg ^= bi_zh;
     if (gfx_overlay_on() && sg == psig) return;
     psig = sg;
     for (int i = 0; i < p->n; i++) {
@@ -678,17 +901,29 @@ void rad_ui_draw(uint32_t t)
     int sg;
     extern uint32_t ui_sheet_t;
     if (!ui_scr[0].n) ui_load();
+    if(av_active()){rad_view_can=draw_ok();av_draw(t);return;}
+    bi_plan_tick(t);
     if (ui_sheet_t) { if (t - ui_sheet_t < 20000u) return; ui_sheet_t = 0; full_pending = 1; }   /* (`ui fonts` on the LCD) */
-    s = &ui_scr[ui_cur];
-    sg = ui_cur | rad_theme << 4 | rad_on << 6 | rad_scope << 7;
+    s = active_layout();
+    sg = ui_cur | rad_theme << 5 | rad_on << 10 | rad_scope << 11;
+    /* Refresh the grid and scale immediately, even if the next FFT is not ready yet. */
+    if (rad_scope && (ui_is_home(ui_cur) || ui_cur == SC_SCOPE)) sg |= rad_span << 20;
+    if (bi_update_page()) sg |= 1<<12;
+    if (ui_cur == SC_GROUP) sg |= (set_grp+1)<<13;
     rad_view_can = draw_ok();
     if (sg != sig) { sig = sg; full_pending = 1; }
     if (full_pending) {
         full_pending = 0; fresh = 0; t_draw = t;
-        if (rad_view_can) gfx_fill(ui_pal[K_BG]);                    /* (all in the back buffer, m_gfx.c: then one copy) */
+        if (rad_view_can) gfx_fill((ui_is_home(ui_cur) || ui_cur == SC_SCOPE || ui_cur == SC_EDIT ||
+            ui_cur == SC_CHOICE || ui_cur == SC_FUNC || ui_cur == SC_KBD || ui_cur == SC_FREQ ||
+            ui_cur == SC_GPS || ui_cur == SC_MOTION || ui_cur == SC_APRS || ui_cur == SC_PMR || ui_cur == SC_FDV ||
+            ui_cur == SC_DIGI || ui_cur == SC_DGMODE || ui_cur == SC_DGSUB || ui_cur == SC_DGIMG ||
+            bi_list_layout() || bi_update_page() || ui_cur == SC_BAND || ui_cur == SC_MODE || ui_cur == SC_FIL) && !s->sd && rad_theme==TH_DAY ? RGB565(3,13,24) : ui_pal[K_BG]);                    /* (all in the back buffer, m_gfx.c: then one copy) */
         rad_view_meter_reset();
-        for (int i = 0; i < s->n; i++) { ui_draw_widget(&s->w[i], 1); m_radio_sample(); }   /* (no knob edge lost while drawing) */
+        if (!cwv_frame(1) && !owner_digi_draw(1) && !owner_list_draw(1))
+            for (int i = 0; i < s->n; i++) { ui_draw_widget(&s->w[i], 1); m_radio_sample(); }   /* (no knob edge lost while drawing) */
         if (rad_view_can) gfx_present(0, 0, LCD_W, LCD_H);
+        av_banner();
         popup_draw(t);
         text_rows();
         return;
@@ -697,6 +932,8 @@ void rad_ui_draw(uint32_t t)
         static uint32_t t_sdraw;
         uint8_t bins[MIF_SCOPE_BINS]; unsigned span = 0, fl = 0; uint32_t nf = 0;
         if (mif_scope_frame(bins, &span, &fl, &nf)) {
+            static int floor_span = -1;
+            if (floor_span != (int)span) { sc_med16 = -1; floor_span = (int)span; }
             int floor = scope_prepare(bins, fl), draw = t - t_sdraw >= rad_scope_us * 3u / 2000u;   /* drawing takes at most 2/3 of the time */
             memcpy(rad_scope_bins, bins, sizeof bins); rad_scope_frames++;
             if (draw) t_sdraw = t;
@@ -708,18 +945,24 @@ void rad_ui_draw(uint32_t t)
     popup_draw(t);                                                  /* the knob popup: live while the knob turns */
     if (!fresh && t - t_draw < 120u) return;
     t_draw = t; fresh = 0;
+    if (cwv_frame(0) || owner_digi_draw(0) || owner_list_draw(0)) {text_rows();return;}
     for (int i = 0; i < s->n; i++) {                                /* each widget whose content changed: drawn, then shown in one copy */
         struct uiw *w = &s->w[i]; uint32_t s0 = w->sig;
         ui_draw_widget(w, 0);
-        if (w->sig != s0 && rad_view_can && w->type != W_METER && w->type != W_NEEDLE && w->type != W_SCOPE && w->type != W_AMETER) gfx_present(w->x, w->y, w->w, w->h);
+        if (w->sig != s0 && rad_view_can && w->type != W_METER && w->type != W_NEEDLE && w->type != W_SCOPE && w->type != W_AMETER) {
+            if (bi_update_page() && !s->sd && w->tap==A_CFG_SAVE) gfx_present(125,w->y,345,w->h);
+            else gfx_present(w->x,w->y,w->w,w->h);
+        }
         m_radio_sample();
     }
+    av_banner();
     text_rows();
 }
 void rad_ui_mark(void) { fresh = 1; }
 
 void rad_ui_leave(void)
 {
+    tap45_end();
     rad_knobs_off();
     if (rad_page_shown) { rad_page_shown = 0; if (ui_cur != SC_SCOPE) ui_go(ui_home); log_printf("radio: page left%s", rad_on ? " (receiver keeps running)" : ""); }
 }

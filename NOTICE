@@ -94,3 +94,16 @@ Map data (tools/maps/, the packs made with it, the MAP screen of the product fir
 ODbL 1.0 (https://www.openstreetmap.org/copyright). tools/maps/test/tiny.osm is made up, not OSM data. The APRS / AX.25 /
 D-STAR code (main/firmware/dg/aprs*.c, dstar.c) is written for open705; multimon-ng (GPL-2+) and osmium-tool (BSL-1.0) only run
 in test / tool containers and are not part of any image.
+
+Open705CN research fork, modifications by BI1BIF, 2026.
+Based on sq6emm/open705 v0.12 (30599e056d0e8dd3b6aeb00895af7cebaf924d87).
+The CN changes to the firmware, emulation, UI and test tools are distributed
+under GPL-3.0-or-later, except where an individual component specifies otherwise.
+Upstream notices remain in effect. See also
+- main/modules/ownvoice/PROVENANCE.md and the accompanying licences
+- main/firmware/dg/CW_SKIM_LICENSE
+- main/firmware/rtcore/bi_trust_vendor/LICENCE.md
+- main/firmware/app/owner_ft_flags.h (MIT)
+- Pictogrammers Material Design Icons, https://pictogrammers.com/library/mdi/
+  (docs/cn/PICTOGRAMMERS-LICENSE.txt). Font files are not included.
+- docs/cn/RESEARCH.md describes the source snapshot and omitted resources.

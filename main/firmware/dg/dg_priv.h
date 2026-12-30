@@ -67,6 +67,10 @@ struct dg_g {
     uint32_t inject;                        /* test hook: `digi inject` */
 };
 extern struct dg_g dg_g;
+int dg_owner_init(void *arena, uint32_t bytes, int mode);
+void dg_owner_feed(const int16_t *pcm, uint32_t count);
+void dg_owner_stop(void);
+void dg_owner_gap(void);
 extern uint32_t dg_nn_us, dg_nn_ms0;
 extern const struct cwnn_exports *dg_nnx;      /* 20261219: module CWNN while the neural CW engine runs (dg.c lib_init), else 0 */
 #define DG_PENDING 1                            /* lib_init: a module the decoder needs is being loaded (dg_poll tries again every pass) */

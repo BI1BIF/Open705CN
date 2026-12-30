@@ -163,7 +163,13 @@ sc_mode:                        # R7 = span: the parameters of the narrow (1024,
     R9 = 1023
     DM(SC_MASK) = R9
     R9 = SC_CAP
+    R10 = TX_ENABLE             # RX-only: keep the SPI reply in SC_CAP, capture in the idle wide ring
+    R11 = WR_RING
+    COMP(R10, R13)
+    IF EQ R9 = PASS R11
     DM(SC_PRING) = R9
+    DM(SC_RW) = R13
+    DM(SC_RCNT) = R13
     R9 = SC_BUF
     DM(SC_PBUF) = R9
     R9 = SC_POW
@@ -313,6 +319,9 @@ sct0:
     R5 = DM(SC_TIM)
     R5 = R5 + 1
     DM(SC_TIM) = R5
+    R6 = TX_ENABLE
+    COMP(R6, R13)
+    IF EQ JUMP sct_rx           # continuous narrow capture even during FFT / link
     R6 = 7
     COMP(R4, R6)
     IF NE JUMP sct1
@@ -364,6 +373,9 @@ sct2:
     F8 = F8 * F10
     DM(SC_AI) = R13
     DM(SC_AQ) = R13
+    R9 = TX_ENABLE
+    COMP(R9, R13)
+    IF EQ JUMP sct_roll
     R9 = DM(SC_N)
     R10 = R9 + R9
     R11 = SC_CAP
@@ -381,6 +393,56 @@ sct2:
     DM(SC_ST) = R4
     DM(SC_WK) = M1              # (22C) a frame to compute
     RTS
+# RX-only: a 1024-point FFT every requested hop on a 2048-sample circular buffer.
+# Wide and narrow use mutually exclusive frame sources. SC_MASK stays 1023 for
+# the FFT groups. Only the window reader needs the physical ring mask (2047).
+# No synthetic rows. A fresh span must collect 1024 genuine decimated samples.
+sct_roll:
+    R9 = DM(SC_RW)
+    R10 = R9 + R9
+    R11 = WR_RING
+    R10 = R10 + R11
+    I4 = R10
+    DM(0, I4) = F7
+    DM(1, I4) = F8
+    R9 = R9 + 1
+    R11 = 2047
+    R9 = R9 AND R11
+    DM(SC_RW) = R9
+    R10 = DM(SC_RCNT)
+    R10 = R10 + 1
+    R12 = 1024
+    R10 = MIN(R10, R12)
+    DM(SC_RCNT) = R10
+    COMP(R10, R12)
+    IF LT RTS
+    R10 = 2
+    COMP(R4, R10)
+    IF NE JUMP scr_ready
+    R10 = DM(SC_RST)            # if the window reader ever falls one full FFT
+    COMP(R9, R10)               # behind, restart it before the first overwrite
+    IF NE RTS
+    JUMP scr_begin
+scr_ready:
+    R10 = 7
+    COMP(R4, R10)
+    IF NE RTS
+    R4 = DM(SC_TIM)
+    R10 = DM(SC_INT)
+    COMP(R4, R10)
+    IF LT RTS
+scr_begin:
+    R9 = R9 - R12               # most recent 1024 samples end at RW - 1
+    R9 = R9 AND R11
+    DM(SC_RST) = R9
+    DM(SC_TIM) = R13
+    DM(SC_TXF) = R13
+    DM(SC_B) = R13
+    R4 = 2
+    DM(SC_ST) = R4
+    DM(SC_WK) = M1
+    RTS
+
 sct_tx:                         # (23Y) the transmit monitor, 30.1 dB down (x 1/32): the SSB PEP ceiling |z| 0.2645 (-11.5 dBFS) shows at
     F7 = 0.03125                # -41.6 dBFS = bin 237 (the bins clip at 255 = -32.5 dBFS: without it every voice peak would be flat-topped);
     F5 = DM(TXZI)               # flag bit 3 of this frame, count (E0000066)
@@ -554,11 +616,18 @@ sc_work:                        # main loop (idle path): one slice of the frame 
     R0 = DM(TXST)
     R1 = 2
     COMP(R0, R1)
-    IF NE JUMP sw_go
+    IF NE JUMP sw_rx
     R0 = DM(SC_FR)
     COMP(R0, R13)
     IF EQ RTS
     DM(SC_FR) = R13
+    JUMP sw_go
+sw_rx:
+    # Idle poll may already have used the rest of the audio slot.
+    R0 = DM(SPCTL4)
+    R1 = 0xC0000000
+    R0 = R0 AND R1
+    IF NE RTS
 sw_go:
     R0 = DM(SC_ST)
     R1 = 2
@@ -583,7 +652,19 @@ sw_win:                         # 32 points: BUF[bitrev(k)] = RING[(RST + k) & M
     R2 = DM(SC_B)
     R3 = 32
     R12 = DM(SC_MASK)
+    R4 = TX_ENABLE
+    R5 = 2047
+    COMP(R4, R13)
+    IF EQ R12 = PASS R5
     R14 = DM(SC_RST)
+    R4 = DM(AP_ON)
+    R6 = DM(TXF)
+    COMP(R6, R13)
+    IF NE R4 = PASS R13
+    R5 = 16
+    R6 = R2 AND R5              # never straddle a window or stage boundary after a mode switch
+    R6 = R6 OR R4
+    IF NE R3 = PASS R5
 sww1:
     R4 = R2 + R14
     R4 = R4 AND R12
@@ -632,6 +713,14 @@ sw_fft:                         # 16 butterflies of stage s (radix 2, decimation
     R15 = -R10                  # >> s
     R2 = DM(SC_B)
     R3 = 16
+    R4 = DM(AP_ON)
+    R6 = DM(TXF)
+    COMP(R6, R13)
+    IF NE R4 = PASS R13
+    R5 = 8
+    R6 = R2 AND R5              # never straddle a window or stage boundary after a mode switch
+    R6 = R6 OR R4
+    IF NE R3 = PASS R5
 swf1:
     R4 = LSHIFT R2 BY R15       # group
     R5 = R10 + 1
@@ -697,6 +786,14 @@ swf1:
 sw_pow:                         # 32 bins: P = re^2 + im^2, POW = P (first frame / no averaging) or POW + (P - POW) / avg
     R2 = DM(SC_B)
     R3 = 32
+    R4 = DM(AP_ON)
+    R6 = DM(TXF)
+    COMP(R6, R13)
+    IF NE R4 = PASS R13
+    R5 = 16
+    R6 = R2 AND R5              # never straddle a window or stage boundary after a mode switch
+    R6 = R6 OR R4
+    IF NE R3 = PASS R5
     F10 = DM(SC_AINV)
     R11 = DM(SC_FIRST)
 swp1:

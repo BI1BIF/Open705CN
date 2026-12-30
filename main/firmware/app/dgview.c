@@ -17,6 +17,10 @@
 #include "app.h"
 #include "ui.h"
 #include "dg.h"
+#include "owner_cw.h"
+#include "owner_digi.h"
+#include "aprs.h"
+#include "map.h"
 
 #define NL 24                               /* lines kept (the list shows the newest rows= of them) */
 #define WFH 64                              /* waterfall rows kept (the strip's height at most) */
@@ -52,7 +56,7 @@ int dgv_psk = 0;                                  /* PSK sub: 0 PSK31, 1 PSK63, 
 static const char *const psk_rate[3] = { "31", "63", "125" };
 static int dg_chan;                               /* NAVTEX / ACARS / WEFAX: the channel in use (dg_chan_dial) */
 static int is_chan(int m) { return m == DG_NAVTEX || m == DG_ACARS || m == DG_WEFAX; }
-static int sub_of(int m) { return m == DG_Q65 ? dgv_q65 : m == DG_RTTY ? dgv_rtty : m == DG_NAVTEX ? dgv_navtex : m == DG_PSK31 ? dgv_psk : m == DG_JS8 ? dgv_js8 : m == DG_CW ? (dgv_cweng ? DG_CW_CLASSIC : DG_CW_NEURAL) :
+static int sub_of(int m) { return m == DG_Q65 ? dgv_q65 : m == DG_RTTY ? dgv_rtty : m == DG_NAVTEX ? dgv_navtex : m == DG_PSK31 ? dgv_psk : m == DG_JS8 ? dgv_js8 : m == DG_CW ? cwv_sub() :
                                   m == DG_SSTV ? (rad_mode == MIF_LSB ? DG_SSTV_LSB : 0) : DG_IS_X(m) ? 0 : dgv_sub[m]; }   /* (SSTV below 10 MHz: LSB; Olivia etc.: dgv_sub) */
 static uint32_t chan_hz(int m, int i) { uint32_t c = dg_chan_dial(m, i); return !c ? 0 : m == DG_NAVTEX ? dg_navtex_dial(c) : m == DG_WEFAX ? dg_wefax_dial(c) : c; }
 static void sub_text(char *o, int cap, int m)     /* the header label of a decoder with its choice */
@@ -67,7 +71,7 @@ static void sub_text(char *o, int cap, int m)     /* the header label of a decod
     else if (m == DG_JS8) snprintf_(o, cap, "JS8-%s", js8_sub[dgv_js8 & 3]);
     else snprintf_(o, cap, "%s", mname[m]);
 }
-int dgv_ntiles(void) { return DG_NMODES - DG_FT8; }
+int dgv_ntiles(void) { return DG_NMODES - DG_FT8 + !ui_scr[SC_DGMODE].sd; }
 static int fm_mode(int m) { return m == DG_POCSAG || m == DG_AX25 || (m == DG_DSC && dgv_sub[DG_DSC]); }   /* (the decoders of an FM channel's IQ: the radio in FM) */
 static uint32_t h32(uint32_t h, uint32_t v) { return (h ^ v) * 16777619u; }
 
@@ -85,6 +89,7 @@ static int q65_parse(const char *v)         /* "60A" / "30b" / "15C" -> sub; -1 
 
 static uint32_t dgv_t_start;               /* 20261219: when the decoder was started (B_DG_INFO: a wait is reported after 3 s) */
 uint64_t dgv_dial;                          /* 20261218v30: the dial given to the decoders: the RF of an active transverter band (rad_disp_hz), so the spots carry it */
+static void owner_rx_line(const struct dg_line *l);
 static void take(void)
 {
     struct dg_line b[8]; int n;
@@ -93,12 +98,12 @@ static void take(void)
         if (b[n - 1].seq <= last_seq) break;                       /* (v21) no progress: never loop on a bad ring slot */
         for (int i = 0; i < n; i++) {
             if (nl == NL) { for (int k = 1; k < NL; k++) lines[k - 1] = lines[k]; nl--; }
-            lines[nl++] = b[i]; last_seq = b[i].seq; dgv_lines_taken++;
+            lines[nl++] = b[i]; owner_rx_line(&b[i]); last_seq = b[i].seq; dgv_lines_taken++;
         }
     }
     {                                                               /* (20261218) a finished SSTV / WEFAX picture: said once */
         static uint32_t said_seq; struct dg_image im;
-        if (dg_image(&im) && im.done && im.seq != said_seq) { said_seq = im.seq; rad_say("%s picture complete (%u rows): saved to \\OPEN705\\IMG\\ when a card is in", im.title, im.rows); }
+        if (dg_image(&im) && im.done && im.seq != said_seq) { said_seq = im.seq; rad_say(bi_zh ? "收图完成  %u 行" : "Image complete  %u rows", im.rows); }
     }
     while (dg_wf_take(wf[(wf_head + 1) % WFH])) { wf_head = (wf_head + 1) % WFH; if (wf_n < WFH) wf_n++; wf_rows++; dgv_wf_taken++; }
 }
@@ -113,11 +118,13 @@ static void run(void)                       /* the decoder on the dial as it is 
 {
     dgv_running = dg_start(dg_mode_cur, sub_of(dg_mode_cur)) == 0;    /* (Q65: the chosen period / submode; Olivia etc.: dgv_sub; RTTY: the profile; NAVTEX / SITOR-B) */
     if (dgv_running) { dgv_dial = rad_disp_hz(); dg_set_dial(dgv_dial); dgv_t_start = api_time_ms(); }
-    if (!dgv_running) rad_say("%s decoder: not started", mname[dg_mode_cur]);
+    if (!dgv_running) rad_say(bi_zh ? "%s 解码未启动" : "%s decoder not started", mname[dg_mode_cur]);
 }
+static void owner_starting(void);
 static void start(void)
 {
-    rad_mode_set(dg_mode_cur == DG_CW ? MIF_CW : fm_mode(dg_mode_cur) ? MIF_FM : dg_mode_cur == DG_ACARS ? MIF_AM : MIF_USBD);   /* (owner 2026-12-16: CW in the MODE cycle; CW keeps the dial; 20261218: USB-D = the data profile, FIL1; DSC VHF: FM; ACARS: AM) */
+    owner_starting();
+    rad_mode_set(dg_mode_cur == DG_CW ? (rad_mode == MIF_CWR ? MIF_CWR : MIF_CW) : fm_mode(dg_mode_cur) ? MIF_FM : dg_mode_cur == DG_ACARS ? MIF_AM : MIF_USBD);   /* (owner 2026-12-16: CW in the MODE cycle; CW keeps the dial; 20261218: USB-D = the data profile, FIL1; DSC VHF: FM; ACARS: AM) */
     if (is_chan(dg_mode_cur)) {                                     /* (20261218) NAVTEX / ACARS / WEFAX: a channel of the list, the one in use if the dial is on one */
         int k;
         for (k = 0; chan_hz(dg_mode_cur, k) && chan_hz(dg_mode_cur, k) != rad_hz; k++) { }
@@ -140,6 +147,16 @@ static int q65_next_per(int sub)
     while ((s & 7) && !dg_q65_ok(s)) s--;                           /* (60E -> 15C: the period's highest submode) */
     return s;
 }
+/* Header gestures and the UTC readout belong to this decoder screen.
+ * A later system notice (even in the same tick) must survive a page change. */
+static char hint_text[sizeof rad_msg];
+static uint32_t hint_time;
+#define dgv_hint(...) do { \
+    rad_say(__VA_ARGS__); \
+    memcpy(hint_text, rad_msg, sizeof hint_text); \
+    hint_time = rad_msg_t; \
+} while (0)
+
 static void q65_set(int sub, int store)
 {
     char t[8];
@@ -156,7 +173,7 @@ static void q65_set(int sub, int store)
         if (dgv_running) dg_stop();
         dgv_running = 0; run();
     }
-    if (store) rad_say("Q65-%s (tap: submode, hold: period 15 / 30 / 60 s)", t);
+    if (store) dgv_hint("%s",bi_zh ? "点按换模式  长按换周期" : "Tap for submode   Hold for period");
     rad_ui_mark();
 }
 /* the DIGI screen's stored keys ("dgq65" = "60A"): 1 = taken (menu.c set_load_key, the EV_SETTING answers: the choice comes back
@@ -172,20 +189,28 @@ static void cw_set(int e, int store)
         if (app_cmd(O705_MSG_SETTINGS_PUT, kv, sizeof kv, 0) == 0) dgv_cw_puts++;
     }
     if (dg_mode_cur == DG_CW && dgv_running) { dg_stop(); dgv_running = 0; run(); }
-    if (store) rad_say("CW decoder: %s", dgv_cweng ? "classic" : "neural");
+    if (store) dgv_hint("%s",bi_zh ? (dgv_cweng ? "CW 传统解码" : "CW 神经网络解码") : (dgv_cweng ? "CW classic" : "CW neural"));
     rad_ui_mark();
 }
+static int ft_reply(const char *k,const char *v);
 int dgv_load_key(const char *k, const char *v)
 {
     int sub;
+    if (ft_reply(k,v)) return 1;
     if (streq(k, "dgcw")) { int e = streq(v, "classic"); if (e != dgv_cweng) cw_set(e, 0); return 1; }
     if (!streq(k, "dgq65") || (sub = q65_parse(v)) < 0) return 0;
     if (sub != dgv_q65) q65_set(sub, 0);
     return 1;
 }
 
+static void owner_exit(int to);
 void dgv_screen(int from, int to)
 {
+    if (from != to && hint_text[0]) {
+        if (hint_time == rad_msg_t && streq(rad_msg, hint_text)) rad_msg[0] = 0;
+        hint_text[0] = 0;
+    }
+    cwv_screen(from,to);
     if (to == SC_DIGI && !q65_asked) {             /* the stored Q65 choice (EV_SETTING -> set_load_key -> dgv_load_key) */
         struct o705_setting s;
         memset(&s, 0, sizeof s);
@@ -199,6 +224,7 @@ void dgv_screen(int from, int to)
     else if (from == SC_DIGI || dgv_running) {
         if (dgv_running && (ui_is_home(to) || to == SC_SCOPE)) { dg_stop(); dgv_running = 0; }
     }
+    owner_exit(to);
 }
 
 /* v27 (owner 2026-12-18: holding the decoder key in Q65 = pick Q65-30D, 60E ... directly): the DGSUB picker, rows by period */
@@ -215,28 +241,28 @@ int dgv_action(int a, int arg)
         if (dg_mode_cur == DG_JS8 && (arg == 1 || arg == 2)) {          /* (20261218 group 3) Normal -> Fast -> Turbo -> Slow, the dial kept */
             dgv_js8 = (dgv_js8 + 1) & 3;
             if (dgv_running) { dg_stop(); dgv_running = 0; run(); }
-            rad_say("JS8 %s (tap: the next submode)", js8_sub[dgv_js8]);
+            dgv_hint(bi_zh ? "JS8 %s  点按换模式" : "JS8 %s   Tap for next mode", js8_sub[dgv_js8]);
             rad_ui_mark();
             return 1;
         }
         if (arg == 3 && dg_mode_cur == DG_Q65) { ui_action(A_SHEET, SC_DGSUB, 0); return 1; }   /* v27: the key held in Q65 = the submode picker */
         if (nsubs(dg_mode_cur) && (arg == 1 || arg == 2)) {        /* 20261218: Olivia / Contestia / MFSK: tap = the next submode, hold = the previous */
-            int n = nsubs(dg_mode_cur); char t[24];
+            int n = nsubs(dg_mode_cur);
             dgv_sub[dg_mode_cur] = (uint8_t)((dgv_sub[dg_mode_cur] + (arg == 1 ? 1 : n - 1)) % n);
             if (dg_mode_cur == DG_DSC) { dsc_k = 0; if (dgv_running) dg_stop(); dgv_running = 0; start(); }   /* (DSC MF/HF <-> VHF: the mode and the dial too) */
             else if (dgv_running) { dg_stop(); dgv_running = 0; run(); }
-            sub_text(t, sizeof t, dg_mode_cur); rad_say("%s (tap: next submode, hold: previous)", t);
+            dgv_hint("%s",bi_zh ? "点按下一项  长按上一项" : "Tap for next   Hold for previous");
             rad_ui_mark();
             return 1;
         }
         if (dg_mode_cur == DG_RTTY && (arg == 1 || arg == 2)) {    /* (20261218) RTTY: tap = the next profile, hold = reverse */
             dgv_rtty = arg == 1 ? (dgv_rtty & 8) | (((dgv_rtty & 3) + 1) & 3) : dgv_rtty ^ 8;
-            { char t[16]; sub_text(t, sizeof t, DG_RTTY); rad_say("%s (tap: 45.45/170, 50/170, 50/850, 75/170 Bd/Hz; hold: reverse)", t); }
+            dgv_hint("%s",bi_zh ? "点按换速率  长按反向" : "Tap for profile   Hold to reverse");
             restart(); return 1;
         }
         if (is_img(dg_mode_cur) && (arg == 1 || arg == 2)) { ui_go(ui_cur == SC_DGIMG ? SC_DIGI : SC_DGIMG); return 1; }   /* (20261218) the picture view */
-        if (dg_mode_cur == DG_PSK31 && (arg == 1 || arg == 2)) { dgv_psk = (dgv_psk + 1) % 3; rad_say("PSK%s (tap: PSK31 / PSK63 / PSK125)", psk_rate[dgv_psk]); restart(); return 1; }
-        if (dg_mode_cur == DG_NAVTEX && (arg == 1 || arg == 2)) { dgv_navtex ^= 1; rad_say("%s", dgv_navtex ? "SITOR-B: text only" : "NAVTEX: messages"); restart(); return 1; }
+        if (dg_mode_cur == DG_PSK31 && (arg == 1 || arg == 2)) { dgv_psk = (dgv_psk + 1) % 3; dgv_hint("%s",bi_zh ? "点按切换 PSK31 / 63 / 125" : "Tap for PSK31 / 63 / 125"); restart(); return 1; }
+        if (dg_mode_cur == DG_NAVTEX && (arg == 1 || arg == 2)) { dgv_navtex ^= 1; dgv_hint("%s", dgv_navtex ? (bi_zh ? "SITOR-B  纯文本" : "SITOR-B  Text only") : (bi_zh ? "NAVTEX  报文" : "NAVTEX  Messages")); restart(); return 1; }
         ui_action(A_SHEET, SC_DGMODE, 0);   /* (owner 2026-12-18: the MODE key opens the decoder picker, as MODE everywhere) */
         return 1;
     case A_DG_PAGE:                         /* 20261218: the picker's next page (rad_sel = its first tile) */
@@ -245,11 +271,12 @@ int dgv_action(int a, int arg)
         return 1;
     case A_DG_SET:                          /* 20261218: a DGMODE tile (FT8 FT4 WSPR JT4 PI4 Q65 CW OLIVIA CONTESTIA MFSK | DSC POCSAG AX.25 RTTY NAVTEX ACARS PSK SSTV WEFAX, DGV_PAGE a page): that decoder, back to DIGI */
         arg += rad_sel / DGV_PAGE * DGV_PAGE;                       /* (the tile of the page shown) */
-        if (arg < 0 || arg >= dgv_ntiles()) return 1;
+        if (arg < 0 || arg >= DG_NMODES-DG_FT8) return 1;
         if (dg_mode_cur != DG_FT8 + arg) {
             if (dgv_running) dg_stop();
             dgv_running = 0; dg_mode_cur = DG_FT8 + arg; dsc_k = 0;
         }
+        cwv_screen(ui_cur,ui_cur);
         rad_sel = arg;
         if (ui_sheet(ui_cur)) ui_action(A_BACK, 0, 0);                 /* (DIGI again: start() runs there) */
         if (ui_cur == SC_DGIMG && !is_img(dg_mode_cur)) ui_go(SC_DIGI);    /* (a text decoder picked on the picture view: the list) */
@@ -296,9 +323,9 @@ int dgv_action(int a, int arg)
         struct o705_utc u; static const char *const src[8] = { "none", "RTC", "manual", "decodes", "GPS", "NTP", "DCF77", "e-CzasPL" };   /* (20261218: + NTP, DCF77, e-CzasPL) */
         struct dg_status st;
         dg_status(&st);
-        if (api_utc_get(&u)) rad_say("UTC %02u:%02u:%02u.%u, source %s, quality %u, decode offset %d ms", u.unix_s / 3600u % 24u, u.unix_s / 60u % 60u, u.unix_s % 60u,
+        if (api_utc_get(&u)) dgv_hint("UTC %02u:%02u:%02u.%u %s Q%u %d ms", u.unix_s / 3600u % 24u, u.unix_s / 60u % 60u, u.unix_s % 60u,
                                      u.ms / 100u, src[u.source < 8 ? u.source : 0], u.quality, st.time_off_ms);
-        else rad_say("UTC unknown: MENU > Time (GPS, NTP, DCF77, e-CzasPL) or the decode servo");
+        else dgv_hint("%s",bi_zh ? "时间未同步  MENU > 时间" : "UTC not set   MENU > Time");
         return 1; }
     default: return 0;
     }
@@ -317,11 +344,12 @@ int dgv_bind(int b, int arg, char *o, int cap)
     case B_DGTILE: {                        /* 20261218: DGMODE tile arg (of the page shown): "FT8" / "Q65|60A" / "CW|decoder" / "OLIVIA|8/250" / "RTTY|45.45/170"; state 1 in use, 2 selected */
         int i = rad_sel / DGV_PAGE * DGV_PAGE + arg, m = DG_FT8 + i;
         if (arg < 0 || arg >= DGV_PAGE || i >= dgv_ntiles()) { o[0] = 0; return 0; }
-        if (m == DG_Q65) { char t[8]; q65_text(t, sizeof t, dgv_q65); snprintf_(o, cap, "Q65|%s", t); }
+        if (m == DG_NMODES) snprintf_(o, cap, "ATV");
+        else if (m == DG_Q65) { char t[8]; q65_text(t, sizeof t, dgv_q65); snprintf_(o, cap, "Q65|%s", t); }
         else if (m == DG_CW) snprintf_(o, cap, "CW|decoder");
         else if (m == DG_MFSK) snprintf_(o, cap, "MFSK|%s", mfsk_sub[dgv_sub[m] & 1]);
         else if (m == DG_DSC) snprintf_(o, cap, "DSC|%s", dgv_sub[m] ? "VHF 70" : "MF/HF");
-        else if (nsubs(m)) snprintf_(o, cap, "%s|%s", m == DG_OLIVIA ? "OLIVIA" : "CONTEST.", oli_sub[dgv_sub[m] % 5]);
+        else if (nsubs(m)) snprintf_(o, cap, "%s|%s", m == DG_OLIVIA ? "OLIVIA" : "CONTESTIA", oli_sub[dgv_sub[m] % 5]);
         else if (m == DG_RTTY) { static const char *const rp[4] = { "45.45/170", "50/170", "50/850", "75/170" }; snprintf_(o, cap, "RTTY|%s%s", rp[dgv_rtty & 3], dgv_rtty & 8 ? " R" : ""); }
         else if (m == DG_NAVTEX) snprintf_(o, cap, "NAVTEX|%s", dgv_navtex ? "SITOR-B" : "518 kHz");
         else if (m == DG_ACARS) snprintf_(o, cap, "ACARS|VHF AM");
@@ -347,10 +375,13 @@ int dgv_bind(int b, int arg, char *o, int cap)
         else sub_text(o, cap, dg_mode_cur);                         /* (20261218: "OLIVIA 8/250", "MFSK16", "RTTY-45", "PSK63") */
         return dgv_running;
     case B_DG_FREQ: {                       /* the dial and the mode; "(not USB)" etc. when the receiver is not in the decoder's mode; "TRV" on a transverter band (20261218v30: its RF) */
-        char f[24]; int ok = dg_mode_cur == DG_ACARS ? rad_mode == MIF_AM : dg_mode_cur == DG_CW ? rad_mode == MIF_CW :
-                             dg_mode_cur == DG_SSTV && rad_mode == MIF_LSB ? 1 : MIF_SSB_USB(rad_mode);
+        char f[24];
+        int fm = fm_mode(dg_mode_cur);
+        int ok = fm ? rad_mode == MIF_FM : dg_mode_cur == DG_ACARS ? rad_mode == MIF_AM :
+                 dg_mode_cur == DG_CW ? (rad_mode == MIF_CW || rad_mode == MIF_CWR) :
+                 (dg_mode_cur == DG_SSTV && rad_mode == MIF_LSB) || MIF_SSB_USB(rad_mode);
         rad_freq_text64(rad_disp_hz(), f, sizeof f);
-        snprintf_(o, cap, "%s %s", f, xvtr_act >= 0 ? "TRV" : ok ? rad_mname[rad_mode] : dg_mode_cur == DG_ACARS ? "(not AM)" : dg_mode_cur == DG_CW ? "(not CW)" : "(not USB)");
+        snprintf_(o, cap, "%s %s", f, xvtr_act >= 0 ? "TRV" : ok ? rad_mname[rad_mode] : fm ? "FM?" : dg_mode_cur == DG_ACARS ? "AM?" : dg_mode_cur == DG_CW ? "CW?" : "USB?");
         return 0; }
     case B_DG_INFO: {                       /* 20261219 (owner): no status counters on the screen (`digi stat` has them) - only what is wrong */
         dg_status(&st);
@@ -385,7 +416,11 @@ static void deco(struct uiw *w, int full)
     if (!rad_view_can) return;
     gfx_rect(w->x, w->y, w->w, w->h, ui_pal[K_BG]);
     uf_clip(w->x, w->y, w->x + w->w, w->y + w->h);
-    if (!nl) uf_text(F_SMALL, w->x + 6, w->y + rh / 2 + uf_cap(F_SMALL) / 2, ui_pal[K_DIM], UF_BLEND,
+    if (!nl && bi_zh && !ui_scr[ui_cur].sd) {
+        bi_string(8,464,w->y+20,13,RGB565(195,214,231),0,"UTC       dB       DT       Hz       报文");
+        gfx_rect(8,w->y+26,464,1,RGB565(37,70,102));
+        bi_string(8,464,w->y+w->h/2+12,13,RGB565(195,214,231),1,dgv_running?"等待解码":"解码已停止");
+    } else if (!nl) uf_text(F_SMALL, w->x + 6, w->y + rh / 2 + uf_cap(F_SMALL) / 2, ui_pal[K_DIM], UF_BLEND,
                      dgv_running ? "no decodes yet (UTC dB DT Hz message)" : "decoder stopped");
     for (int k = 0; first + k < nl && k < rows; k++) {
         const struct dg_line *l = &lines[first + k];
@@ -445,7 +480,10 @@ static void picture(struct uiw *w, int full)
     gfx_rect(w->x, w->y, w->w, w->h, ui_pal[K_BG]);
     if (!have || !im.w || !im.h) {
         uf_clip(w->x, w->y, w->x + w->w, w->y + w->h);
-        uf_text(F_SMALL, w->x + 6, w->y + 20, ui_pal[K_DIM], UF_BLEND, dgv_running ? (dg_mode_cur == DG_WEFAX ? "waiting for a start tone (or 20 s of fax)" : "waiting for a VIS header") : "decoder stopped");
+        if (bi_zh && !ui_scr[ui_cur].sd)
+            bi_string(8,464,w->y+w->h/2+6,13,RGB565(195,214,231),1,dgv_running ?
+                (dg_mode_cur == DG_WEFAX ? "等待起始音或 20 秒传真信号" : "等待 VIS 图像头") : "解码已停止");
+        else uf_text(F_SMALL, w->x + 6, w->y + 20, ui_pal[K_DIM], UF_BLEND, dgv_running ? (dg_mode_cur == DG_WEFAX ? "waiting for a start tone (or 20 s of fax)" : "waiting for a VIS header") : "decoder stopped");
         uf_clip(0, 0, LCD_W, LCD_H);
         return;
     }
@@ -475,3 +513,25 @@ void dgv_widget(struct uiw *w, int full)
 
 /* 20261219: a tap on the decode list (input.c): in CW a row = listen to that station (cwview.c); otherwise nothing */
 void dgv_deco_tap(struct uiw *w, int x, int y, int is_long) { if (dg_mode_cur == DG_CW && !is_long) cwv_tap(w, x, y); }
+
+#include "owner_digi.inc"
+
+/* Only decode profiles. No running job, queued QSO or transmit event. */
+void owner_dg_pack(char *o,int cap)
+{
+    snprintf_(o,cap,"rshort=v1;%d%d%d%d%d%d%d%d",dgv_js8,dgv_rtty,dgv_navtex,dgv_psk,
+       dgv_sub[DG_OLIVIA],dgv_sub[DG_CONTESTIA],dgv_sub[DG_MFSK],dgv_sub[DG_DSC]);
+}
+int owner_dg_unpack(const char *p,int apply)
+{
+    const char *hi="33124411";
+    if (strlen(p)!=11 || memcmp(p,"v1;",3)) return 0;
+    p+=3;
+    for (int i=0;i<8;i++) if (p[i]<'0' || p[i]>hi[i]) return 0;
+    if (apply) {
+        dgv_js8=p[0]-'0';dgv_rtty=p[1]-'0';dgv_navtex=p[2]-'0';dgv_psk=p[3]-'0';
+        dgv_sub[DG_OLIVIA]=p[4]-'0';dgv_sub[DG_CONTESTIA]=p[5]-'0';
+        dgv_sub[DG_MFSK]=p[6]-'0';dgv_sub[DG_DSC]=p[7]-'0';
+    }
+    return 1;
+}

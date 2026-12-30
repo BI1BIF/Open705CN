@@ -473,7 +473,7 @@ def t_dns_retry():
 def t_menu():
     import uirig as U
     s = session(rx=True); bad = list(s.bad0); res = {}
-    U.menu_key(s); U.tap(s, *U.MENU_TILE[8]); run_t(s, 1.0)
+    U.menu_key(s); U.menu_group(s, 8); run_t(s, 1.0)
     pages = []
     for _ in range(4):
         pages.append(U.rows(s)[:6])

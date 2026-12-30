@@ -21,7 +21,9 @@ static struct o705_gnss G;
 static struct o705_gnss_sat S[NS];
 static int ns, held, sys_f = -1, sel_prn = -1, sel_sys = -1;
 int gnssv_used_only;
-static uint32_t seq_seen, t_get, t_mark;
+int owner_sat_profile(void) { return (sys_f+1)*2+gnssv_used_only; }
+void owner_sat_select(int v) { sys_f=v/2-1; gnssv_used_only=v%2; }
+static uint32_t seq_seen, t_get, t_mark, t_hold;
 static const char *const sys_nm[7] = { "GPS", "SBS", "GLO", "GAL", "BDS", "QZS", "NAV" };
 static const char sys_ch[8] = "GSRECJI";
 static const uint8_t sys_order[6] = { O705_GSYS_GPS, O705_GSYS_GLO, O705_GSYS_GAL, O705_GSYS_BDS, O705_GSYS_QZS, O705_GSYS_SBAS };   /* SYS key, legend, bars */
@@ -32,6 +34,7 @@ static void refresh(void)                   /* the state + the satellites sorted
                                              * second as each talker's cycle replaces its group: sorted, the plot is redrawn only when it changes) */
 {
     api_gnss_get(&G); ns = api_gnss_sats(S, NS); t_get = api_time_ms();
+    if (G.state==O705_GNSS_OFF && held && t_get-t_hold<1000u) G.state=O705_GNSS_STARTING;
     for (int i = 1; i < ns; i++) {
         struct o705_gnss_sat t = S[i]; int j = i;
         while (j > 0 && (S[j - 1].sys > t.sys || (S[j - 1].sys == t.sys && S[j - 1].prn > t.prn))) { S[j] = S[j - 1]; j--; }
@@ -42,7 +45,7 @@ static int menu_scr(int s) { return s == SC_MENU || s == SC_GROUP || s == SC_EDI
 void gnssv_screen(int from, int to)
 {
     (void)from;
-    if (to == SC_GPS && !held) { held = 1; cmd(O705_GNSS_OP_HOLD); seq_seen = 0; refresh(); }
+    if (to == SC_GPS && !held) { held=1; t_mark=t_hold=api_time_ms(); cmd(O705_GNSS_OP_HOLD); seq_seen = 0; refresh(); }
     else if (held && to != SC_GPS && !menu_scr(to)) { held = 0; cmd(O705_GNSS_OP_RELEASE); }
 }
 void gnssv_poll(uint32_t t)
@@ -54,10 +57,10 @@ void gnssv_poll(uint32_t t)
 }
 static uint16_t sys_col(int sys)
 {
-    static const uint32_t day[7] = { 0x4CD964, 0xA0A8B0, 0xFF5A5A, 0x5C8CFF, 0xFFB224, 0xE070FF, 0x40E0D0 };
+    static const uint32_t day[7] = { 0x59DDB5, 0xA0A8B0, 0xFF847A, 0x68B5FA, 0xFAD072, 0xCD99F5, 0x40E0D0 };
     static const uint8_t pal[7] = { K_TEXT, K_DIM, K_ACCENT, K_CYAN, K_HZ, K_WFHI, K_DIM };
     if (sys < 0 || sys > 6) sys = 6;
-    if (rad_theme == 0) return RGB((day[sys] >> 16) & 0xFF, (day[sys] >> 8) & 0xFF, day[sys] & 0xFF);
+    if (!ui_scr[SC_GPS].sd || rad_theme == 0) return RGB((day[sys] >> 16) & 0xFF, (day[sys] >> 8) & 0xFF, day[sys] & 0xFF);
     return ui_pal[pal[sys]];
 }
 static int shown(const struct o705_gnss_sat *s) { return (sys_f < 0 || s->sys == sys_f) && (!gnssv_used_only || s->used); }
@@ -79,7 +82,7 @@ int gnssv_action(int arg)
 {
     extern int ui_last_touch[6];
     switch (arg) {
-    case 0: ui_go(ui_home); return 1;                               /* BACK: home */
+    case 0: ui_action(A_BACK,0,0); return 1;
     case 1: {                                                       /* SYS: all -> GPS -> GLO -> GAL -> BDS -> QZS -> SBS -> all */
         int k = -1;
         for (int i = 0; i < 6; i++) if (sys_order[i] == sys_f) k = i;
@@ -116,45 +119,45 @@ static const struct o705_gnss_sat *selected(void)
     for (int i = 0; i < ns; i++) if (S[i].prn == sel_prn && S[i].sys == sel_sys && shown(&S[i])) return &S[i];
     return 0;
 }
-int gnssv_bind(int arg, char *o, int cap)
+static int gnssv_format(int arg, char *o, int cap, int zh)
 {
     int n;
     if (ui_cur == SC_GPS && api_time_ms() - t_get > 1000u) refresh();
     switch (arg) {
     case 0:
         switch (G.state) {
-        case O705_GNSS_OFF: n = snprintf_(o, cap, "receiver off"); break;
-        case O705_GNSS_STARTING: n = snprintf_(o, cap, "starting"); break;
-        case O705_GNSS_NODATA: n = snprintf_(o, cap, "no data"); break;
-        case O705_GNSS_SEARCHING: n = snprintf_(o, cap, "searching, %u in view", G.in_view); break;
-        default: n = snprintf_(o, cap, "%uD fix %u/%u", G.fix, G.used, G.in_view); break;
+        case O705_GNSS_OFF: n = snprintf_(o, cap, zh ? "接收关闭" : "receiver off"); break;
+        case O705_GNSS_STARTING: n = snprintf_(o, cap, zh ? "启动中" : "starting"); break;
+        case O705_GNSS_NODATA: n = snprintf_(o, cap, zh ? "无数据" : "no data"); break;
+        case O705_GNSS_SEARCHING: n = snprintf_(o, cap, (zh ? "搜索中 可见%u" : "searching, %u in view"), G.in_view); break;
+        default: n = snprintf_(o, cap, (zh ? "%uD定位 %u/%u" : "%uD fix %u/%u"), G.fix, G.used, G.in_view); break;
         }
         if (sys_f >= 0) n += snprintf_(o + n, cap - n, " [%s]", sys_nm[sys_f]);
-        if (gnssv_used_only) snprintf_(o + n, cap - n, " [USED]");
+        if (gnssv_used_only) snprintf_(o + n, cap - n, (zh ? " 已用" : " [USED]"));
         return G.state == O705_GNSS_FIX;
-    case 1: snprintf_(o, cap, "%s  used %u / %u in view", G.fix == 3 ? "3D fix" : G.fix == 2 ? "2D fix" : "no fix", G.used, G.in_view); return 0;
+    case 1: snprintf_(o, cap, (zh ? "%s  已用%u / 可见%u" : "%s  used %u / %u in view"), G.fix == 3 ? (zh ? "3D定位" : "3D fix") : G.fix == 2 ? (zh ? "2D定位" : "2D fix") : (zh ? "未定位" : "no fix"), G.used, G.in_view); return 0;
     case 2: n = dop(o, cap, "HDOP", G.hdop); n += dop(o + n, cap - n, " PDOP", G.pdop); dop(o + n, cap - n, " VDOP", G.vdop); return 0;
     case 3: {
         uint32_t la, lo;
-        if (!(G.flags & O705_GNSS_F_POS)) { snprintf_(o, cap, "no position"); return 0; }
+        if (!(G.flags & O705_GNSS_F_POS)) { snprintf_(o, cap, (zh ? "无坐标" : "no position")); return 0; }
         la = (uint32_t)(G.lat_e7 < 0 ? -G.lat_e7 : G.lat_e7) / 100u; lo = (uint32_t)(G.lon_e7 < 0 ? -G.lon_e7 : G.lon_e7) / 100u;
         snprintf_(o, cap, "%u.%05u %c  %u.%05u %c", la / 100000u, la % 100000u, G.lat_e7 < 0 ? 'S' : 'N', lo / 100000u, lo % 100000u, G.lon_e7 < 0 ? 'W' : 'E');
         return 0; }
     case 4:
-        if (!(G.flags & O705_GNSS_F_POS)) { snprintf_(o, cap, "locator -"); return 0; }
+        if (!(G.flags & O705_GNSS_F_POS)) { snprintf_(o, cap, (zh ? "网格 -" : "locator -")); return 0; }
         n = snprintf_(o, cap, "%s", G.locator);
-        if (G.flags & O705_GNSS_F_ALT) { int a = G.alt_dm < 0 ? -G.alt_dm : G.alt_dm; snprintf_(o + n, cap - n, "  alt %s%d.%d m", G.alt_dm < 0 ? "-" : "", a / 10, a % 10); }
+        if (G.flags & O705_GNSS_F_ALT) { int a = G.alt_dm < 0 ? -G.alt_dm : G.alt_dm; snprintf_(o + n, cap - n, (zh ? "  海拔 %s%d.%d m" : "  alt %s%d.%d m"), G.alt_dm < 0 ? "-" : "", a / 10, a % 10); }
         return 1;
     case 5:
-        if (!(G.flags & O705_GNSS_F_SOG)) { snprintf_(o, cap, "speed -"); return 0; }
-        snprintf_(o, cap, "%u.%u km/h  course %u.%u", G.speed_kmh10 / 10u, G.speed_kmh10 % 10u, G.course_d10 / 10u, G.course_d10 % 10u); return 0;
+        if (!(G.flags & O705_GNSS_F_SOG)) { snprintf_(o, cap, (zh ? "速度 -" : "speed -")); return 0; }
+        snprintf_(o, cap, (zh ? "%u.%u km/h  航向 %u.%u" : "%u.%u km/h  course %u.%u"), G.speed_kmh10 / 10u, G.speed_kmh10 % 10u, G.course_d10 / 10u, G.course_d10 % 10u); return 0;
     case 6:
-        if (!(G.flags & O705_GNSS_F_TIME)) { snprintf_(o, cap, "no time"); return 0; }
+        if (!(G.flags & O705_GNSS_F_TIME)) { snprintf_(o, cap, (zh ? "无时间" : "no time")); return 0; }
         if (G.flags & O705_GNSS_F_DATE) snprintf_(o, cap, "%04u-%02u-%02u %02u:%02u:%02u UTC", G.year, G.mon, G.day, G.hh, G.mm, G.ss);
         else snprintf_(o, cap, "%02u:%02u:%02u UTC", G.hh, G.mm, G.ss);
         return 0;
     case 7:
-        if (!G.ttff_ms) snprintf_(o, cap, "TTFF -%s", G.state >= O705_GNSS_NODATA ? " (searching)" : "");
+        if (!G.ttff_ms) snprintf_(o, cap, "TTFF -%s", G.state == O705_GNSS_SEARCHING ? (zh ? " 搜索中" : " (searching)") : "");
         else snprintf_(o, cap, "TTFF %u.%u s", G.ttff_ms / 1000u, G.ttff_ms / 100u % 10u);
         return 0;
     case 8: snprintf_(o, cap, "%s", sys_f < 0 ? "SYS" : sys_nm[sys_f]); return sys_f >= 0;
@@ -163,14 +166,44 @@ int gnssv_bind(int arg, char *o, int cap)
     case 12: {
         const struct o705_gnss_sat *s = selected();
         char az[8], sn[8];
-        if (!s) { snprintf_(o, cap, "tap a satellite"); return 0; }
+        if (!s) {
+            o[0]=0;
+            for (int i=0;i<ns;i++) if (shown(&S[i])) { snprintf_(o,cap,zh?"点选卫星":"Tap a satellite"); break; }
+            return 0;
+        }
         if (s->az == 0xFFFFu) snprintf_(az, sizeof az, "-"); else snprintf_(az, sizeof az, "%u", s->az);
         if (s->snr == 255) snprintf_(sn, sizeof sn, "-"); else snprintf_(sn, sizeof sn, "%u", s->snr);
-        snprintf_(o, cap, "%c%02u el %d az %s SNR %s%s", sys_ch[s->sys < 7 ? s->sys : 6], s->prn, s->el, az, sn, s->used ? " used" : "");
+        snprintf_(o, cap, (zh ? "%c%02u 仰角%d 方位%s SNR%s%s" : "%c%02u el %d az %s SNR %s%s"), sys_ch[s->sys < 7 ? s->sys : 6], s->prn, s->el, az, sn, s->used ? (zh ? " *" : " used") : "");
         return 1; }
     }
     o[0] = 0; return 0;
 }
+/* Diagnostics keep their ASCII protocol. Only built-in LCD labels use UTF-8. */
+int gnssv_bind(int arg, char *o, int cap)
+{
+    return gnssv_format(arg, o, cap, 0);
+}
+void gnssv_label(int arg, char *o, int cap)
+{
+    /* The two filter keys already show their selection. Keep the 112px
+     * shared header independent of the longer diagnostic string on re-entry. */
+    if (arg==0) {
+        if (ui_cur==SC_GPS && api_time_ms()-t_get>1000u) refresh();
+        if (G.state==O705_GNSS_FIX)
+            snprintf_(o,cap,bi_zh?"%uD 定位":"%uD fix",G.fix);
+        else {
+            const char *note=G.state==O705_GNSS_OFF ? (bi_zh?"接收关闭":"Receiver off")
+                            :G.state==O705_GNSS_STARTING ? (bi_zh?"启动中":"Starting")
+                            :G.state==O705_GNSS_NODATA ? (bi_zh?"无数据":"No data")
+                            :(bi_zh?"搜索中":"Searching");
+            snprintf_(o,cap,"%s",note);
+        }
+    } else if (arg==1)
+        snprintf_(o,cap,bi_zh?"已用 %u   可见 %u":"Used %u   In view %u",G.used,G.in_view);
+    else if (arg==7 && !G.ttff_ms) snprintf_(o,cap,"TTFF -");
+    else gnssv_format(arg, o, cap, bi_zh);
+}
+
 #define BG_MAX 200
 static uint16_t bg[BG_MAX * BG_MAX];        /* the sky plot's background (78 KiB), drawn once per theme */
 static uint32_t bg_sig;
@@ -179,6 +212,45 @@ static uint32_t sats_hash(uint32_t h)
     h = h32(h32(h32(h32(h, (uint32_t)ns), (uint32_t)sys_f), (uint32_t)gnssv_used_only), (uint32_t)(sel_prn * 16 + sel_sys));
     for (int i = 0; i < ns; i++) h = h32(h32(h32(h, S[i].prn | (uint32_t)S[i].sys << 16 | (uint32_t)S[i].used << 24), S[i].az | (uint32_t)(uint8_t)S[i].el << 16), S[i].snr);
     return h;
+}
+/* A crowded sky cannot show every label. Reserve the compass, satellite
+ * dots and selection ring, then place the selected number and used satellites
+ * first. Never move or suppress a real satellite to fit text. */
+static void sky_labels(const struct uiw *w,const struct o705_gnss_sat *sel)
+{
+    struct rect { int16_t x,y,r,b; };
+    struct rect occupied[NS*2+6];
+    int n=0,cx=w->x+w->w/2,cy=w->y+w->h/2,r=w->w/2-10;
+    occupied[n++]=(struct rect){cx-6,w->y,cx+6,w->y+11};
+    occupied[n++]=(struct rect){cx-6,w->y+w->h-11,cx+6,w->y+w->h};
+    occupied[n++]=(struct rect){w->x,cy-6,w->x+11,cy+7};
+    occupied[n++]=(struct rect){w->x+w->w-11,cy-6,w->x+w->w,cy+7};
+    for (int j=1;j<3;j++) occupied[n++]=(struct rect){cx+1,cy-r*j/3,cx+19,cy-r*j/3+12};
+    for (int i=0;i<ns;i++) {
+        int x,y,m=&S[i]==sel?11:7;
+        if (shown(S+i) && sky_xy(w,S+i,&x,&y))
+            occupied[n++]=(struct rect){x-m,y-m,x+m+1,y+m+1};
+    }
+    for (int pass=2;pass>=0;pass--) for (int i=0;i<ns;i++) {
+        int x,y,m=sel==S+i?13:8;
+        if ((S+i==sel?2:S[i].used?1:0)!=pass || !shown(S+i) || !sky_xy(w,S+i,&x,&y)) continue;
+        char t[6];snprintf_(t,sizeof t,"%u",S[i].prn);
+        int len=uf_width(F_SMALL,t);
+        for (int j=0;j<4;j++) {
+            int a=j==0?x+m:j==1?x-m-len:x-len/2;
+            int b=j<2?y-6:j==2?y+m:y-m-12;
+            if (a<w->x+1 || b<w->y+1 || a+len>=w->x+w->w || b+12>=w->y+w->h) continue;
+            int k=0;
+            for (;k<n;k++) {
+                struct rect o=occupied[k];
+                if (o.r>a && o.x<a+len && o.b>b && o.y<b+12) break;
+            }
+            if (k<n) continue;
+            occupied[n++]=(struct rect){a-1,b-1,a+len+1,b+13};
+            uf_text(F_SMALL,a,b+10,pass?ui_pal[K_TEXT]:ui_pal[K_DIM],UF_BLEND,t);
+            break;
+        }
+    }
 }
 static void draw_sky(struct uiw *w)
 {
@@ -205,13 +277,19 @@ static void draw_sky(struct uiw *w)
             if (S[i].used != pass || !shown(&S[i]) || !sky_xy(w, &S[i], &x, &y)) continue;
             if (S[i].used) ui_disc(x * 16 + 8, y * 16 + 8, 6 * 16, c);
             else { ui_disc(x * 16 + 8, y * 16 + 8, 6 * 16, c); ui_disc(x * 16 + 8, y * 16 + 8, 4 * 16, ui_pal[K_SCOPE]); }
-            snprintf_(t, sizeof t, "%u", S[i].prn);
-            uf_text(F_SMALL, x + 8, y + 4, S[i].used ? ui_pal[K_TEXT] : ui_pal[K_DIM], UF_BLEND, t);
+            if (ui_scr[SC_GPS].sd) {
+                snprintf_(t,sizeof t,"%u",S[i].prn);
+                uf_text(F_SMALL,x+8,y+4,S[i].used?ui_pal[K_TEXT]:ui_pal[K_DIM],UF_BLEND,t);
+            }
         }
+    if (!ui_scr[SC_GPS].sd) sky_labels(w,sel);
     if (sel) { int x, y; if (sky_xy(w, sel, &x, &y)) { ui_ring(x, y, 9, ui_pal[K_TEXT]); ui_ring(x, y, 10, ui_pal[K_TEXT]); } }
     if (G.state != O705_GNSS_FIX && G.state != O705_GNSS_SEARCHING) {
         const char *t = G.state == O705_GNSS_OFF ? "receiver off" : G.state == O705_GNSS_STARTING ? "starting ..." : "no data";
-        uf_text(F_SMALL, cx - uf_width(F_SMALL, t) / 2, cy + 20, ui_pal[K_DIM], UF_BLEND, t);
+        if (!ui_scr[ui_cur].sd) {
+            if (bi_zh) t = G.state == O705_GNSS_OFF ? "接收关闭" : G.state == O705_GNSS_STARTING ? "启动中" : "无数据";
+            bi_string(w->x,w->w,cy+20,bi_zh?13:11,ui_pal[K_DIM],1,t);
+        } else uf_text(F_SMALL, cx - uf_width(F_SMALL, t) / 2, cy + 20, ui_pal[K_DIM], UF_BLEND, t);
     }
     aa_clip(0, 0, LCD_W, LCD_H); uf_clip(0, 0, LCD_W, LCD_H);
 }
@@ -228,7 +306,11 @@ static void draw_snr(struct uiw *w)
         snprintf_(t, sizeof t, "%c%u", sys_ch[sys], c);
         lx = uf_text(F_SMALL, lx, w->y + 11, sys_col(sys), UF_BLEND, t) + 8;
     }
-    if (!ns) uf_text(F_SMALL, w->x + 2, w->y + 11, ui_pal[K_DIM], UF_BLEND, "no satellites");
+    if (!ns) {
+        if (!ui_scr[ui_cur].sd) bi_string(w->x+2,w->w-4,w->y+16,bi_zh?13:11,ui_pal[K_DIM],0,
+                                         bi_zh?"无可见卫星":"No satellites");
+        else uf_text(F_SMALL, w->x + 2, w->y + 11, ui_pal[K_DIM], UF_BLEND, "no satellites");
+    }
     uf_clip(0, 0, LCD_W, LCD_H);
     for (int i = 0; i < ns; i++) if (shown(&S[i])) n++;
     if (!n) return;

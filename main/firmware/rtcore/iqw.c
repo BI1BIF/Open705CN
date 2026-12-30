@@ -68,7 +68,7 @@ static const struct line { uint8_t ssif, ch, rid, stb, port; uint16_t pin, pfc, 
 enum { ST_CLOSED = 0, ST_SYNC, ST_RUN, ST_PAUSED };
 
 static struct {
-    uint8_t mode, gain, pat, state, nl, synced_once, found[2];
+    uint8_t mode, gain, pat, luma, state, nl, synced_once, found[2];
     uint32_t g[2], g_arm[2], pub[2], base[2], prevw[2], t_seen[2];   /* per line: set being filled, sets complete, first data word */
     uint32_t rd;                                    /* frames read since this synchronisation */
     uint32_t t_start;
@@ -87,7 +87,8 @@ static struct o705_iqwring *ring(void) { return (struct o705_iqwring *)O705_IQW_
 static uint32_t line_base(int l) { return O705_IQW_AREA + (uint32_t)sizeof(struct o705_iqwring) + (uint32_t)l * RINGW * 4u; }
 static uint32_t slot(int l, uint32_t set) { return line_base(l) + (set % O705_IQW_SETS) * SET_BYTES; }
 static void rmw16(uint32_t a, uint16_t clr, uint16_t set) { REG16(a) = (uint16_t)((REG16(a) & ~clr) | set); }
-static uint32_t word_ab(int restart) { return 0xAB000000u | (uint32_t)W.mode << 16 | (uint32_t)W.gain << 8 | (restart ? 0x80u : 0u) | W.pat; }
+static uint32_t tv_aux;
+static uint32_t word_ab(int restart) { return 0xAB000000u | (W.luma ? tv_aux : 0) | (uint32_t)W.mode << 16 | (uint32_t)W.gain << 8 | (restart ? 0x80u : 0u) | (W.luma==2 ? 0x46u : W.luma ? 0x44u : W.pat); }
 
 void iqw_init(void)
 {
@@ -122,6 +123,9 @@ static void dma_stop(int l)
     DMARS(l) &= 0xFFFF0000u;
 }
 static uint8_t stb_bits(void) { return (uint8_t)(0x20u | LN[0].stb | (W.nl > 1 ? LN[1].stb : 0u)); }
+/* The SSIF0 BCLK/FRM pins feed both wide lanes too. A paused or
+ * merely claimed stream has no running DMA and must not keep them. */
+int iqw_hw_running(void) { return W.state==ST_SYNC || W.state==ST_RUN; }
 static void hw_start(void)
 {
     uint32_t now = ms_now();
@@ -135,7 +139,7 @@ static void hw_start(void)
         rmw16(GPIO_PIPC(pt), 0, pn); rmw16(GPIO_PMC(pt), 0, pn);
     }
     REG8(STBCR8) = (uint8_t)(REG8(STBCR8) & ~0x02u); (void)REG8(STBCR8);
-    REG32(SWRSR_CIM) = 0; REG32(SWRSR_CIM) = 1;
+    if (!txa_rxlink_on()) { REG32(SWRSR_CIM) = 0; REG32(SWRSR_CIM) = 1; }
     REG32(SSIPMD_CIM) = 0x4101u;                    /* stock: SSIF3 / SSIF5 take BCLK / FRM from the SSIF0 pins */
     for (int l = 0; l < W.nl; l++) {
         SSICR(l) = CR_IDLE; SSIFCR(l) = 0xC3u; SSISR(l) = 0;
@@ -152,16 +156,19 @@ static void hw_stop(void)
         SSICR(l) = CR_IDLE & ~0x3u; SSIFCR(l) = 0xC0u;
         rmw16(GPIO_PMC(LN[l].port), LN[l].pin, 0); rmw16(GPIO_PIPC(LN[l].port), LN[l].pin, 0);
     }
-    rmw16(GPIO_PMC(2), P2_CLK, 0); rmw16(GPIO_PIPC(2), P2_CLK, 0);
-    REG8(STBCR11) = (uint8_t)(REG8(STBCR11) | stb_bits()); (void)REG8(STBCR11);
-    REG8(STBCR8) = (uint8_t)(REG8(STBCR8) | 0x02u); (void)REG8(STBCR8);
+    /* Playback can continue after IQW teardown (the APATH tail), or
+     * across a wide DMA restart. Only the last user releases P2_8/9. */
+    int shared = txa_rxlink_on();
+    if (!shared) { rmw16(GPIO_PMC(2), P2_CLK, 0); rmw16(GPIO_PIPC(2), P2_CLK, 0); }
+    REG8(STBCR11) = (uint8_t)(REG8(STBCR11) | (shared ? (stb_bits() & ~0x20u) : stb_bits())); (void)REG8(STBCR11);
+    if (!shared) { REG8(STBCR8) = (uint8_t)(REG8(STBCR8) | 0x02u); (void)REG8(STBCR8); }
 }
 
 /* the marker of line l in a finished set: base = the word after it (word index counted from the start of the DMA) */
 static void scan_set(int l, uint32_t set)
 {
     const uint32_t *w = (const uint32_t *)slot(l, set);
-    uint32_t mk = MARK | (uint32_t)W.mode << 4 | (uint32_t)l, prev = W.prevw[l];
+    uint32_t mk = MARK | (W.luma==2 ? 0xD0u : W.luma ? 0xE0u : (uint32_t)W.mode << 4) | 0u | (uint32_t)l, prev = W.prevw[l];
     for (uint32_t i = 0; i < SETW; i++) {
         uint32_t v = w[i];
         if (prev == mk && v == ~mk) { W.base[l] = set * SETW + i + 1u; W.found[l] = 1; break; }
@@ -228,15 +235,24 @@ static void shut(const char *why)
     hdr_update();
     log_printf("iqw: closed (%s): %u frames, %u lost, %u resyncs", why, W.frames, W.lost, W.resyncs);
 }
-int iqw_is_open(void) { return W.state != ST_CLOSED; }
-int iqw_open(unsigned mode, unsigned gain, unsigned pat)
+#if BI_USB_ONESHOT && BI_OWNER_BENCH && BI_ATV_IF_LAB
+int atvif_claimed(void);
+static void atvif_poll(void);
+#else
+#define atvif_claimed() 0
+#endif
+int iqw_is_open(void) { return W.state != ST_CLOSED || atvif_claimed(); }
+static int iqw_begin(unsigned mode, unsigned gain, unsigned pat, unsigned luma)
 {
     int r;
     if (mode < 1 || mode > 3 || gain > 15 || pat > 1) return O705_EINVAL;
     if (!rx_running() || tx_rx_busy()) return O705_ESTATE;
+#if O705_RX_BENCH
+#endif
     if (W.state != ST_CLOSED) return O705_EBUSY;
     if (iq_is_open()) return O705_ESTATE;           /* the 12 kS/s stream: the same SSIF clock set-up (and SSIF3 on two lines) */
     if (mode >= 2 && rx_dial_mode() == O705_MODE_WFM) return O705_ESTATE;   /* DFR_WFM carries the WFM audio */
+    W.luma = luma;
     W.mode = (uint8_t)mode; W.gain = (uint8_t)gain; W.pat = (uint8_t)pat; W.nl = mode == 1 ? 1 : 2; W.synced_once = 0;
     W.frames = W.lost = W.resyncs = W.overruns = 0; W.chk_have = 0; W.chk_on = 0; W.chk_err = W.chk_frames = 0;
     ring()->epoch = 0;
@@ -246,13 +262,44 @@ int iqw_open(unsigned mode, unsigned gain, unsigned pat)
     log_printf("iqw: opened mode %u (%u kS/s, %u bit, %u line%s), gain %u%s", mode, 48u << mode, mode == 3 ? 8u : 16u, W.nl, W.nl > 1 ? "s" : "", gain, pat ? ", test pattern" : "");
     return O705_OK;
 }
+int iqw_open(unsigned mode, unsigned gain, unsigned pat)
+{
+    if (atvif_claimed()) return O705_EBUSY;
+    return iqw_begin(mode,gain,pat,0);
+}
+/* Distinct 705aa5e0/e1 or 705aa5d0/d1 markers. Legacy IQ cannot enter the luma decoder. */
+static uint32_t av_word(unsigned mix,int trim)
+{
+    return (mix<<12) | (((uint32_t)(trim/2)&63u)<<18);
+}
+/* Only the receive-only TV personality accepts paired FM commands.
+   Change its independent FM LO without touching video or the tuner. */
+int iqw_tv_audio(unsigned mix,int trim)
+{
+    if(atvif_claimed() || W.state!=ST_RUN || !W.luma || !tv_aux)return O705_EBUSY;
+    if(!mix || mix>4 || trim < -50 || trim>50 || trim%2)return O705_EINVAL;
+    uint32_t old=tv_aux;
+    tv_aux=av_word(mix,trim);
+    int rc=rx_wide_word(word_ab(0));
+    if(rc)tv_aux=old;
+    return rc;
+}
+int iqw_tv_open(unsigned gain,unsigned mix,int trim)
+{
+    if(atvif_claimed() || W.state!=ST_CLOSED)return O705_EBUSY;
+    if(gain>31u || mix>4 || trim < -50 || trim>50 || trim%2)return O705_EINVAL;
+    tv_aux=mix?av_word(mix,trim):0;
+    return iqw_begin(3,gain&15,0,(gain&16u)?2:1);
+}
 int iqw_close(void)
 {
+    if (atvif_claimed()) return O705_EBUSY;
     if (W.state != ST_CLOSED) shut("closed by request");
     return O705_OK;
 }
 int iqw_gain(unsigned gain)
 {
+    if (atvif_claimed()) return O705_EBUSY;
     if (gain > 15) return O705_EINVAL;
     W.gain = (uint8_t)gain; hdr_update();
     if (W.state != ST_SYNC && W.state != ST_RUN) return O705_OK;
@@ -289,6 +336,9 @@ void iqw_poll(void)
         if (!rx_running()) off_pending = 0;
         else if (!tx_rx_busy() && rx_wide_word(0xAB000000u) == O705_OK) off_pending = 0;
     }
+#if BI_USB_ONESHOT && BI_OWNER_BENCH && BI_ATV_IF_LAB
+    atvif_poll();
+#endif
     if (W.state == ST_CLOSED) return;
     now = ms_now();
     if (!rx_running()) { iqw_rx_stopped(); return; }
@@ -367,6 +417,7 @@ static const char *state_txt(void)
 static unsigned num(const char **a) { unsigned v = 0; while (**a == ' ') (*a)++; while (**a >= '0' && **a <= '9') v = v * 10u + (unsigned)(*(*a)++ - '0'); return v; }
 int iqw_console(const char *args, char *o, int cap)
 {
+    if (atvif_claimed()) return snprintf_(o, cap, "iqw: IF measurement active");
     int n = 0;
     while (*args == ' ') args++;
     if (!strncmp(args, "open", 4)) {
@@ -414,3 +465,15 @@ int iqw_console(const char *args, char *o, int cap)
                    W.state == ST_RUN && avail_frames() > W.rd ? avail_frames() - W.rd : 0u);
     return n;
 }
+
+#if BI_USB_ONESHOT && BI_OWNER_BENCH && BI_ATV_IF_LAB
+static int atvif_begin(void) { return iqw_begin(2,2,0,0); }
+#include "atvif.inc"
+#endif
+
+/* Do not consume or close another client's DMA on recovery. */
+unsigned atv_token(void)
+{
+    return W.state!=ST_CLOSED && W.mode==3 && !W.pat && !atvif_claimed()?W.opens:0;
+}
+unsigned atv_discontinuity(void) { return W.lost+W.resyncs; }

@@ -130,6 +130,20 @@ static int adc_irq(int ch)                  /* one conversion, bounded without t
     REG16(ADCSR) = 0;
     return -1;
 }
+#if BI_OWNER
+/* LCD_PWS supplies BH1620 IC62 -> PHOTOL, P1_8/AN0. Share the existing
+ * ADC setup and bounded single conversion. Exclude the keyer and mic
+ * interrupts for this conversion only. Never switch the LCD supply. */
+int api_ambient(void)
+{
+    /* The regular mic or keyer initialiser owns the pin mux. */
+    if (!an6_on && !C.adc_ok) return -1;
+    uint32_t j=irq_save();
+    int v=adc_irq(0);
+    irq_restore(j);
+    return v;
+}
+#endif
 void cw_irq(uint32_t now_ms)                /* tick.c, every millisecond */
 {
     if (!(C.on || C.tx) || !C.adc_ok || C.in_sample) return;

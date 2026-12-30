@@ -124,11 +124,45 @@ static const struct o705_modapi API = {
     log_printf, snprintf_, api_time_ms, api_time_us, api_alloc, api_free, crc32_upd, inflate_dec, api_sha, api_cmd, api_iq, api_blob,
 };
 
+/* The Boot 0.1.0 directory lives at a fixed offset within the detected
+ * application slot. Boot has verified its hash. Validate all required module
+ * headers against the resident manifest before even offering the directory.
+ * The normal sliced loader still checks every unpacked digest before use. */
+static const uint8_t *cache_dir;
+static uint32_t cache_size;
+int mod_cache_init(void)
+{
+    const uint8_t *d = boot_bank_base + 0x1c0000u;
+    uint32_t n = rd32(boot_cache + 32), len = rd32(boot_cache + 28);
+    uint32_t pos = 24 + 20*n, seen = 0;
+    if (n > MOD_MAX || n != mod_manifest_n || memcmp(d, O705_MDIR_MAGIC, 8) ||
+        rd32(d+8) != 1 || rd32(d+12) != n || rd32(d+16) != len ||
+        rd32(d+20) != crc32_upd(crc32_upd(0,d,20),d+24,20*n)) return 0;
+    for (unsigned k = 0; k < n; k++) {
+        const uint8_t *e = d + 24 + 20*k;
+        uint32_t off = rd32(e+12), sz = rd32(e+16);
+        if ((off & 15) || off < pos || off > len || sz < 80 || sz > len - off || e[11]) return 0;
+        const uint8_t *c = d + off;
+        int i = find((const char *)e);
+        if (i < 0 || (seen & (1u << i)) || memcmp(c,O705_MODZ_MAGIC,8) ||
+            memcmp(c+8,e,12) || rd32(c+20) != mod_manifest[i].raw_bytes ||
+            rd32(c+32) != sz - 80 || memcmp(c+40, mod_manifest[i].sha256,32) ||
+            crc32_upd(0,c,76) != rd32(c+76)) return 0;
+        pos = off + sz;
+        seen |= 1u << i;
+    }
+    if (pos != len) return 0;
+    cache_size = len;
+    cache_dir = d;
+    return 1;
+}
+
 /* ---- the directory in the flash */
 static const uint8_t *mdir(uint32_t *len)
 {
     const uint8_t *f = (const uint8_t *)MOD_XIP_FWM, *d;
     uint32_t plen, off = ((uint32_t)(__image_end - (uint8_t *)0x20100000u) + 4095u) & ~4095u, n, nb;
+    if (boot_path != BOOT_LEGACY_RIG) { *len = cache_size; return cache_dir; }
     if (memcmp(f, "O705FWM1", 8) || rd32(f + 48) != 0x20100000u) return 0;
     plen = rd32(f + 56);
     if (plen < off + 24u || plen > 0x00F00000u) return 0;
@@ -256,6 +290,28 @@ const char *mod_why(const char *name) { int i = find(name); return i < 0 ? "unkn
 /* ---- the loader */
 enum { P_START = 0, P_CHUNKS, P_CHECK, P_RELOC, P_INIT };
 static void fail(int err) { int i = J.idx; blk_free_owner(i); release_deps(i); M[i].s = S_IDLE; M[i].base = 0; M[i].h = 0; J.on = 0; (void)err; }
+/* Panel EXIT while ATVRX is loading must return the arena to digital voice.
+ * This module has no dependencies. Never disturb a console hold or another job. */
+/* The main loop owns the loader. 100 is reserved for a verified module. */
+unsigned mod_tv_progress(void)
+{
+    int i=find("ATVRX");
+    if(i<0)return 0;
+    if(M[i].s==S_READY)return 100;
+    if(J.on && J.idx==i && J.n_chunks)return 99u*J.ci/J.n_chunks;
+    return 0;
+}
+static int wanted_as_dep(int);
+static void cancel_unused(const char *name)
+{
+    int i=find(name);
+    if(i<0 || hold_want[i] || hold[i] || M[i].users || wanted_as_dep(i))return;
+    if(M[i].s==S_LOAD && J.on && J.idx==i)fail(0);
+    else if(M[i].s==S_WANT)M[i].s=S_IDLE;
+    else if(M[i].s==S_READY)M[i].used=1;
+}
+void mod_cancel_tv(void) { cancel_unused("ATVRX"); }
+void mod_cancel_unclaimed_voice(void) { cancel_unused("OWNVOICE"); }
 static int start_job(int i)
 {
     const struct mod_manifest *mf = &mod_manifest[i];

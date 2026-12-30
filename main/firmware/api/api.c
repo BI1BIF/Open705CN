@@ -15,12 +15,38 @@ struct api_port api_app = { &api_app_cmd.r, &api_app_ev.r, 0 };
 struct api_port api_aux = { &api_aux_cmd.r, &api_aux_ev.r, 0 };
 volatile uint32_t api_clock_ms;
 void (*api_sample_hook)(void);
+/* Live only while the SSTV receiver owns its arena. Legacy album
+ * requests hold a copy in its unused tail. Stop/fault invalidates it. */
+uint32_t api_album_epoch;
+int api_album_status; /* 0 idle, -1 pending, -2 failed, -3 full, >0 slot */
 int (*api_file_hook)(const char *path, uint32_t off, void *buf, uint32_t n, uint32_t *size);
 int api_file_read(const char *path, uint32_t off, void *buf, uint32_t n) { return api_file_hook ? api_file_hook(path, off, buf, n, 0) : -1; }
 int api_file_size(const char *path) { uint32_t s = 0; int r = api_file_hook ? api_file_hook(path, 0, 0, 0, &s) : -1; return r < 0 ? r : (int)s; }
 
+/* One internal IQ reader at a time. The old decoder must close first
+ * even if the 16-command ring was full when it released its buffer. */
+static uint8_t iq_closing,iq_opening;
+void api_iq_flush(void)
+{
+    if(iq_closing){
+        const struct o705_set_u8 s={O705_RING_IQ,{0,0,0}};
+        if(!api_cmd(O705_MSG_STREAM_CLOSE,&s,sizeof s))return;
+        iq_closing=0;
+    }
+    if(iq_opening){
+        const struct o705_stream_open o={O705_STREAM_IQ,O705_RING_IQ,O705_IQ_FMT_MODE2,0,O705_IQ_RATE};
+        if(api_cmd(O705_MSG_STREAM_OPEN,&o,sizeof o))iq_opening=0;
+    }
+}
+void api_iq_set(int on)
+{
+    if(!on)iq_closing=1;
+    iq_opening=on!=0;
+    api_iq_flush();
+}
 void api_rings_init(void)
 {
+    iq_closing=iq_opening=0;
     o705_ring_init(&api_app_cmd.r, O705_CMD_SLOTS, O705_MSG_MAX);
     o705_ring_init(&api_app_ev.r, O705_EV_SLOTS, O705_MSG_MAX);
     o705_ring_init(&api_aux_cmd.r, O705_CMD_SLOTS, O705_MSG_MAX);

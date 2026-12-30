@@ -7,6 +7,35 @@
 #include "aprs.h"
 
 struct aprs_db aprs_db;
+int aprs_hist_n;
+_Static_assert(sizeof(struct aprs_hist_entry)==384 &&
+               __builtin_offsetof(struct aprs_hist_entry,text)==14 &&
+               __builtin_offsetof(struct aprs_hist_entry,tab)==382, "APRS ring ABI");
+static int first;
+/* The ring area has a linker bound and is NOLOAD. Every occupied entry
+ * is initialized before it becomes visible. Counts live in zeroed BSS. */
+static struct aprs_hist_entry history[APRS_NHIST]
+#ifdef __arm__
+    __attribute__((section(".rings.aprs")))
+#endif
+    ;
+const struct aprs_hist_entry *aprs_history(int row)
+{
+    return row<0 || row>=aprs_hist_n ? 0 : &history[(first+row)%APRS_NHIST];
+}
+static void heard(const struct ax25_frame *a,const struct aprs_pkt *p,uint32_t ms,uint32_t utc)
+{
+    int ix=(first+APRS_NHIST-1)%APRS_NHIST;
+    struct aprs_hist_entry *h=history+ix;
+    h->ms=ms; h->utc=utc; h->brg=0xffff; h->dist_m=0xffffffffu;
+    if (p->has_pos && aprs_db.my_ok)
+        h->dist_m=aprs_dist_m(aprs_db.my_lat,aprs_db.my_lon,p->lat,p->lon,&h->brg);
+    h->tab=p->has_pos?(uint8_t)p->sym_tab:0;
+    h->code=p->has_pos?(uint8_t)p->sym:p->type;
+    ax25_tnc2(a,h->text,sizeof h->text);
+    first=ix;
+    if (aprs_hist_n<APRS_NHIST) aprs_hist_n++;
+}
 
 static float fabsf_(float x) { return x < 0 ? -x : x; }
 static float cos_rad(float x)                               /* |x| <= pi */
@@ -72,7 +101,7 @@ void aprs_db_set_me(int32_t lat, int32_t lon, int ok)
     aprs_db.my_lat = lat; aprs_db.my_lon = lon; aprs_db.my_ok = (uint8_t)(ok != 0);
     for (int i = 0; i < aprs_db.nst; i++) dist(&aprs_db.st[i]);
 }
-void aprs_db_clear(void) { aprs_db.nst = 0; aprs_db.nmsg = 0; aprs_db.seq++; }
+void aprs_db_clear(void) { aprs_hist_n=first=0; aprs_db.nst = 0; aprs_db.nmsg = 0; aprs_db.seq++; }
 int aprs_db_put(const char *call, const char *via, const char *path, const struct aprs_pkt *p, uint32_t now_ms, uint32_t utc, int src)
 {
     int i = aprs_find(call);
@@ -106,6 +135,7 @@ int aprs_db_put(const char *call, const char *via, const char *path, const struc
     }
     dist(s);
     s->seq = ++aprs_db.seq;
+    if (p && p->has_pos && !p->killed && src==SRC_APRS) aprs_db.position_seq=s->seq;
     aprs_db.last_heard_ms = now_ms;
     return i;
 }
@@ -113,7 +143,8 @@ int aprs_msg_add(const char *from, const char *to, const char *text, const char 
 {
     struct aprs_msg *m;
     if (!out && id && id[0])                                 /* a repeat of a message already here (the sender retries until our ack) */
-        for (int i = 0; i < aprs_db.nmsg; i++) if (!aprs_db.msg[i].out && !strcmp(aprs_db.msg[i].id, id) && aprs_call_eq(aprs_db.msg[i].from, from)) return i;
+        for (int i = 0; i < aprs_db.nmsg; i++) if (!aprs_db.msg[i].out && !strcmp(aprs_db.msg[i].id, id) && aprs_call_eq(aprs_db.msg[i].from, from) &&
+            aprs_call_eq(aprs_db.msg[i].to,to) && !strcmp(aprs_db.msg[i].text,text)) return i;
     if (aprs_db.nmsg == APRS_NMSG) { memmove(&aprs_db.msg[0], &aprs_db.msg[1], sizeof aprs_db.msg[0] * (APRS_NMSG - 1)); aprs_db.nmsg--; }
     m = &aprs_db.msg[aprs_db.nmsg];
     memset(m, 0, sizeof *m);
@@ -139,6 +170,7 @@ int aprs_db_frame(const struct ax25_frame *a, uint32_t now_ms, uint32_t utc, int
     r = aprs_parse(a->info, a->ninfo, a->dst, &p);
     if (r < 0) { p.type = AP_OTHER; p.has_pos = 0; }
     aprs_db.parsed += r >= 0;
+    if (src==SRC_APRS) heard(a,&p,now_ms,utc);
     if (p.type == AP_MSG || p.type == AP_ACK || p.type == AP_REJ) {
         if (aprs_db.mycall[0] && aprs_call_eq(p.to, aprs_db.mycall)) {
             if (p.type == AP_MSG) {

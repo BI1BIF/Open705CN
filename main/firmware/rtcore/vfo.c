@@ -69,7 +69,7 @@ void vfo_get(struct o705_vfo *o)
     uint32_t d = rx_dial_hz();
     memset(o, 0, sizeof *o);
     o->sel = V.sel; o->flags = (uint8_t)(vfo_state_bits() & 0x1Fu); o->umode = V.umode; o->ufilter = V.ufil; o->uhz = V.uhz;
-    o->shift_hz = V.shift; o->gen = V.gen; o->rx_hz = clamp_hz((int64_t)d + vfo_rx_offset(d)); o->tx_hz = vfo_tx_hz();
+    o->shift_hz = V.shift; o->gen = V.gen; o->rx_hz = o705_listen_clamp((int64_t)d + vfo_rx_offset(d)); o->tx_hz = vfo_tx_hz();
 }
 
 /* the receiver takes the other VFO: (selected) <-> (unselected) through the receiver's own commands (its checks, EV_STATE) */
@@ -102,7 +102,7 @@ int vfo_command(uint16_t type, const uint8_t *p, uint16_t n, int *detail)
     (void)n; (void)detail;
     if (type == O705_MSG_SET_FREQ) {
         const struct o705_set_freq *f = (const void *)p;
-        if (!o705_rx_ok(f->hz)) return O705_ERANGE;
+        if (!o705_dial_ok(f->hz)) return O705_ERANGE;
         if (f->hz != V.uhz) { V.uhz = f->hz; changed(1); }
         return O705_OK;
     }
@@ -211,7 +211,7 @@ void vfo_poll(void)
 {
     static uint32_t t_fail;
     if (rx_running() && !tx_rx_busy() && (!t_fail || ms_now() - t_fail >= 250u)) {   /* (a retune the receiver refused: again 250 ms later) */
-        uint32_t d = rx_dial_hz(), want = clamp_hz((int64_t)d + vfo_rx_offset(d));
+        uint32_t d = rx_dial_hz(), want = o705_listen_clamp((int64_t)d + vfo_rx_offset(d));
         t_fail = 0;
         if (want != rx_tuned_hz()) { V.retunes++; if (rx_vfo_retune() != O705_OK || want != rx_tuned_hz()) t_fail = ms_stamp_of(ms_now()); }
     }

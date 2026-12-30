@@ -264,8 +264,11 @@ class TxBus(rfrig.RfBus):
                 micbs = n == "DMSTB" and ch == 4 and getattr(b, "rx_micbs_ok", False)     # (product v22: MICBS held while armed in a voice mode)
                 # (product v24: before MICBS in receive the BH2226 set-up words 9 = 0, 12 = 255, 15 = 255, as stock after power-up)
                 setup = n == "DMSTB" and (ch, val) in ((9, 0), (12, 255), (15, 255)) and getattr(b, "rx_micbs_ok", False)
-                if not b.tx_allowed and n == "DMSTB" and getattr(b, "rx_micbs_ok", False) and ch != 4 and not setup: b.violation("DMSTB channel %d written outside transmit (only MICBS = 4 / the set-up words may be)" % ch)
-                if val and ch <= 8 and not b.tx_allowed and not micbs and not rfrig.rx_dac_word(n, ch, val): b.violation("%s channel %d written with %d outside transmit" % (n, ch, val))
+                # J140.32 simulation only. Exact RX reference and zero drive during a requested prepare.
+                expected = getattr(b, 'rx_reference32', None)
+                ref32 = expected in (27,60,61) and n=="DMSTB" and ((ch==1 and val in (0,expected)) or (ch==2 and val==0) or (ch==3 and val in (0,102)))
+                if not b.tx_allowed and n == "DMSTB" and getattr(b, "rx_micbs_ok", False) and ch != 4 and not setup and not ref32: b.violation("DMSTB channel %d written outside transmit (only MICBS = 4 / the set-up words may be)" % ch)
+                if val and ch <= 8 and not b.tx_allowed and not micbs and not ref32 and not rfrig.rx_dac_word(n, ch, val): b.violation("%s channel %d written with %d outside transmit" % (n, ch, val))
                 if resl and 1 <= ch <= 8: self.dac[n][ch] = val
 
 

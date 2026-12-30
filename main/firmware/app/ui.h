@@ -9,6 +9,7 @@
 #include <stdint.h>
 #include <stdarg.h>
 #include "app.h"
+#include "civhook.h"
 
 /* ---- the diag platform names the copied files use, as the application's own (fmt.c, radio.c, gfx.c); renamed at link level so
  * that they never meet the RT-core's functions of the same diag names in the one image */
@@ -47,8 +48,8 @@ enum { MIF_LSB, MIF_USB, MIF_CW, MIF_CWR, MIF_RTTY, MIF_RTTYR, MIF_AM, MIF_FM, M
 #define MIF_SSB_USB(m) ((m) == MIF_USB || (m) == MIF_USBD)   /* USB demodulation (USB, USB-D) */
 enum { MIF_OK = 0, MIF_E_OFF = -1, MIF_E_ARG = -2, MIF_E_LINK = -3 };
 enum { MIF_AGC_OFF, MIF_AGC_FAST, MIF_AGC_MID, MIF_AGC_SLOW };
-#define MIF_F_MIN  30000u
-#define MIF_F_MAX  470000000u
+#define MIF_F_MIN  O705_DIAL_MIN
+#define MIF_F_MAX  O705_DIAL_MAX
 #define MIF_SCOPE_BINS 240                  /* (= O705_SCOPE_BINS, as an int) */
 struct mif_meter { uint16_t raw; uint32_t polls; };
 int  mif_held(void);                        /* EV_STATE rx == HELD (PLL not locked from 25 MHz up) */
@@ -102,7 +103,18 @@ struct uiscr { uint8_t n, sd; struct uiw w[UI_MAXW]; };
 extern struct uiscr ui_scr[SC_N];
 extern const char *const ui_scr_name[SC_N];
 extern int ui_cur, ui_home;                 /* the screen shown; the home screen (MAIN / ANALOG / DUAL) */
+/* IDs 0..3 are kept stable for legacy preferences and TF palettes. */
+enum { TH_DAY, TH_NIGHT, TH_PHOSPHOR, TH_AMBER, TH_MINT, TH_BLUE, TH_GOLD, TH_GRAPHITE, TH_GRAPHITE_BLUE, TH_GRAPHITE_GOLD,
+       TH_TEAL, TH_SKY, TH_LIME, TH_YELLOW, TH_ORANGE, TH_CORAL, TH_RED, TH_INDIGO,
+       TH_PURPLE, TH_MAGENTA, TH_PINK, TH_SILVER, TH_N };
 extern int rad_theme, rad_uiset;            /* theme 0 DAY 1 NIGHT 2 PHOSPHOR 3 AMBER; layout set 0 built-in only, 1 SD card first */
+/* Stable card IDs: 4..6 for the three original accents, 7..9 are aliases. */
+enum { UI_COLOR_COUNT=TH_N-TH_MINT-3 };
+static inline int ui_color_id(int row) { return row<3 ? TH_MINT+row : TH_TEAL+row-3; }
+static inline int ui_color_row(void) { return rad_theme<TH_TEAL ? rad_theme-TH_MINT : rad_theme-TH_TEAL+3; }
+uint16_t ui_accent(int id);
+int ui_signal_theme(void);
+int bi_color_choice(void);
 extern uint16_t ui_pal[K_N];                /* the theme's colours (RGB565) */
 extern char ui_err[160];                    /* the layout / theme errors of the last load ("" = none) */
 
@@ -122,7 +134,7 @@ enum { A_NONE, A_MENU, A_SCREEN, A_BACK, A_MODE_NEXT, A_MODE_PREV, A_FIL_NEXT, A
        A_ENTRY_DEL, A_ENTRY_CLR, A_ENTRY_UNIT, A_ENTRY_ENTER, A_MENU_PREV, A_MENU_NEXT, A_XVTR_PREV, A_XVTR_NEXT, A_THEME_NEXT,
        A_HOME_NEXT, A_NA, A_FREQ_ENTRY, A_GROUP_OPEN, A_EDIT_DEC, A_EDIT_INC, A_EDIT_OK, A_EDIT_CANCEL, A_EDIT_LEFT, A_EDIT_RIGHT,
        A_CFG_SAVE, A_XVTR_EDIT, A_SCOPE_SPEED, A_TUNE, A_FUNC, A_QUICK, A_FN_GO, A_MPOP, A_DG_MODE, A_DG_BAND, A_DG_CLR, A_DG_TIME,
-       A_KBD_KEY, A_KBD_SHIFT, A_KBD_DEL, A_KBD_PAGE, A_KBD_SPACE, A_KBD_SHOW, A_SHEET, A_MODE_SET, A_FIL_SET, A_DG_SET, A_DG_SUB, A_DG_PAGE, A_FDV, A_APRS, A_PMR, A_DATV_SR, A_DATV_FEC, A_DATV_INFO, A_ACCEL, A_GNSS, A_METER_PEAK, A_N };   /* (20261222v95: A_METER_PEAK the METER screen's peak needle on / off) */   /* (20261220: A_ACCEL / A_GNSS the MOTION / GPS screens) */   /* (A_TUNE v12: the carrier key; v24: FUNCTION / QUICK / MULTI; v04: A_KBD_* the keyboard, menu.c) */
+       A_KBD_KEY, A_KBD_SHIFT, A_KBD_DEL, A_KBD_PAGE, A_KBD_SPACE, A_KBD_SHOW, A_SHEET, A_MODE_SET, A_FIL_SET, A_DG_SET, A_DG_SUB, A_DG_PAGE, A_FDV, A_APRS, A_PMR, A_DATV_SR, A_DATV_FEC, A_DATV_INFO, A_ACCEL, A_GNSS, A_METER_PEAK, A_LANGUAGE, A_FN_PAGE, A_BAND_TAB, A_N };   /* (20261222v95: A_METER_PEAK the METER screen's peak needle on / off) */   /* (20261220: A_ACCEL / A_GNSS the MOTION / GPS screens) */   /* (A_TUNE v12: the carrier key; v24: FUNCTION / QUICK / MULTI; v04: A_KBD_* the keyboard, menu.c) */
 /* binds */
 enum { B_NONE, B_TEXT, B_MODE, B_MODE_SUB, B_FILTER, B_FIL_SUB, B_AGC, B_PAMP, B_FLAGS, B_VD, B_UTC, B_RX, B_VFO, B_VFO_SUB, B_STEP, B_RIT,
        B_BAND, B_INFO, B_METER_VALUE, B_METER_NAME, B_FREQ_MAIN, B_FREQ_SUB, B_SCOPE_LO, B_SCOPE_HDR, B_SCOPE_HI, B_PAGE, B_ENTRY,
@@ -133,6 +145,115 @@ enum { B_NONE, B_TEXT, B_MODE, B_MODE_SUB, B_FILTER, B_FIL_SUB, B_AGC, B_PAMP, B
        B_KBD_KEY, B_KBD_TEXT, B_KBD_COUNT, B_KBD_SHIFT, B_KBD_PAGE, B_KBD_SHOW, B_FILW, B_BATT, B_TXPWR, B_SCOPE_TICK, B_MODETILE, B_FILTILE, B_BANDSHEET, B_VFOIND, B_DGTILE, B_DGSUB, B_XVTR_TXD, B_DGPAGE, B_FDV, B_APRS, B_PMR, B_DATV_FREQ, B_DATV_SVC, B_DATV_LOCK, B_DATV_SR, B_DATV_FEC, B_DATV_INFO, B_DATV_STAT, B_RDS, B_ACCEL, B_GNSS, B_AGCV, B_PAMPV, B_SPANV, B_VIEWV, B_METER_LINE, B_N };   /* (20261222v95: the value chips of SCOPE - AGC, P.AMP / ATT, span, 2D / 3D - and the METER screen's bottom line) */   /* (20261220: B_ACCEL / B_GNSS) */   /* (B_VD = "vin": the DC jack; B_VDPA = "vd": the PA supply; v04: B_KBD_* the keyboard, menu.c) */
 
 /* the renderer (m_radio_view.c) */
+extern int bi_store_rx,bi_store_net,bi_store_mem,bi_cal_rf,bi_cal_touch;
+void bi_request_save(void);
+const char *bi_store_note(int status);
+int owner_gain_snapshot(int (*put)(const char *));
+int owner_aprs_defaults(int (*store_default)(const char *));
+int owner_aux_get(const char *key,char *value,int cap);
+int owner_ft_seed(int (*save)(const char *));
+int owner_quick_seed(int (*save)(const char *));
+void fmr_profile(char *s,int cap);
+void fmr_restore(unsigned sel,int reverse,uint32_t recalled,uint32_t offset);
+void owner_cw_pack(char *s,int cap);
+void owner_cw_apply(const uint32_t *v);
+int owner_fdv_profile(void),owner_tv_profile(void),owner_sat_profile(void),owner_map_profile(void);
+void owner_fdv_select(int v),owner_tv_select(int v),owner_sat_select(int v),owner_map_select(int v);
+void owner_next_audio(int mute,int value);
+void owner_before_power(void);
+extern int bi_zh, bi_lang_status, bi_theme_status, bi_card;
+extern int bi_s_analog, bi_s_status; /* Built-in compact S-meter only. */
+extern int bi_s_dial; /* 0 black, 1 warm, 2 inverted. */
+extern const int *bi_display_status;
+int bi_cancel_preview(void);
+int bi_short_choice(void);
+void bi_pair_open(void);
+int bi_pair_choice(void);
+int bi_id_keyboard(void);
+void bi_switch(void);
+void bi_meter(int full);
+void bi_scale(int force);
+extern uint8_t bi_plan[5];
+int bi_plan_height(const struct uiw *w);
+int bi_plan_tap(int x,int y);
+void bi_plan_tune(uint32_t old);
+void bi_plan_tick(uint32_t t);
+int bi_widget(struct uiw *w, int full);
+int bi_status_action(int x, int held);
+int bi_freq(int x);
+int bi_update_page(void);
+int bi_ota_busy(void);
+void bi_ota_query(int beta);
+extern char bi_beta[2];
+int bi_group_at(int index);
+void owner_keyer_group(void);
+void bi_owner_top(void);
+void bi_rx_head(const char *mode,const char *filter);
+int av_active(void);
+void owner_pmr_open(void), av_banner(void);
+void av_open(void), av_close(void), av_draw(unsigned t), av_knob(int delta), av_key(int bit), av_touch(int x,int y,int phase);
+void owner_picture_open(void);
+int owner_list_kind(void);
+int owner_list_rows(void);
+int owner_list_draw(int full);
+int owner_list_hit(int x,int y);
+int owner_list_touch(int x,int y,int held);
+extern int rad_fn_page;
+int owner_fn_id(int slot);
+enum { G_DISPLAY, G_AUDIO, G_RX, G_SCOPE, G_METERS, G_BANDS, G_XVTR, G_CAL, G_SYSTEM, G_DIAG, G_EQ, G_WLAN, G_BT, G_TIME, G_SPOT, G_APRS, G_N, G_QUICK = G_N, G_BTHS, G_OTA, G_FMR, G_REC, G_RECL, G_PICTURE, G_HIDE = 250 };   /* (20261225: G_FMR = MENU > Receiver > FM / repeater / memories, no tile; fmrep.c) */   /* (20261224: G_OTA = MENU > System > Firmware update, no tile) */   /* (20261216v05: G_BTHS = MENU > Bluetooth > Headset, no tile: the Headset row of Bluetooth opens it) */   /* (v24: G_QUICK = the QUICK list, no MENU tile; G_HIDE = items of no group) */
+enum { PORT_PICTURE=32, PORT_DIGI, PORT_CW, PORT_SKIMMER, PORT_MAP, PORT_FT, PORT_VOICE };
+#if BI_OWNER_BENCH
+#include "owner_voice.h"
+extern struct voice_config dv_cfg;
+extern int dv_mode;
+int bi_direct_status(void);
+int owner_dv_selected(void);
+int owner_dv_ready(void);
+const char *rad_ptt_setup_block(void); /* local configuration only, not permission */
+const char *owner_dv_name(void);
+const char *owner_dv_status(void);
+void owner_dv_set(int mode);
+#endif
+#if BI_OWNER_BENCH
+#define OWNER_MODE_N 20
+#else
+#define OWNER_MODE_N (MIF_NMODES+3)
+#endif
+#define BI_MENU_ROWS 5
+int bi_list_layout(void);
+int bi_display_page(void);
+extern int bi_aprs_status, bi_aprs_input;
+int bi_aprs_choice(void);
+void bi_aprs_freq_open(void);
+int bi_aprs_set_hz(uint32_t hz);
+int bi_menu_index(int group);
+void bi_menu_pick(int index);
+void bi_menu_turn(int delta);
+void bi_menu_flip(int delta);
+/* Share the 99 intervals, end stops and touch band with the renderer. */
+enum { BL_LEFT=42, BL_RUN=396, BL_Y=116, BL_TOUCH=30 };
+int bi_edit_range(int *lo,int *hi,int *cur);
+int bi_rail_edit(void);
+int bi_rail_value(void);
+int bi_light_edit(void);
+void bi_rail_drag(int x);
+extern int bi_light_status,bi_gain_status;
+void bi_cancel_task(void);
+extern unsigned bi_offer;
+#if defined(BI_FLOW_LAB) || defined(BI_LAN_REPLAY) || defined(BI_FIELD31)
+extern unsigned bi_hold_pct;
+int bi_install_ready(void);
+void bi_install_release(void);
+#endif
+int bi_system_page(void);
+/* K1 state is <0 disabled, 0 normal, 1 active, 2 focused. */
+void bi_k1(int x,int y,int width,int height,const char *label,int size,int state);
+const char *bi_line(char *dst,int cap,const char *s,int width,int size);
+void wall_poll(unsigned now);
+extern int wall_on,wall_file,wall_level,wall_read;
+void wall_reset(void);
+const char *wall_note(void);
+void bi_string(int x, int width, int base, int size, uint16_t color, int align, const char *s);
 void ui_draw_widget(const struct uiw *w, int full);  /* full: whatever it showed before */
 void ui_view_meter(int full);               /* the meter widgets of the screen (30 / s) */
 void ui_view_scope_frame(const uint8_t *bins, int floor, int draw);
@@ -319,9 +440,16 @@ int  rad_scope_set(int on);                 /* 0 ok; refused without our IF-DSP 
 void rad_span_next(void), rad_rate_next(void);
 const char *rad_span_text(int span);
 void rad_backlight(int level);              /* 0..100, through the sub-CPU (FC 00) */
+int rad_rx_stopped(void);
 void rad_ui_start(void), rad_ui_stop(void); /* ON / OFF of the page */
 
 /* ---- the page (m_radio_ui.c), called by m_radio_poll() while the page is shown */
+void touch_beep47(void);
+void tap45_register(int,int,int,int,int);
+int tap45_begin(int,int,const struct uiw *);
+int tap45_active(void);
+int tap45_inside(int,int);
+void tap45_end(void);
 void rad_ui_enter(void), rad_ui_leave(void), rad_ui_fresh(void), rad_ui_mark(void), rad_knobs_off(void);
 void rad_ui_input(uint32_t t);              /* touch, dial, DIAL-B / DIAL-C, panel keys */
 void rad_ui_draw(uint32_t t);
@@ -346,6 +474,21 @@ int  rad_own_dsp(void);                     /* 1 = our IF-DSP program is the boo
 extern int rad_scopeauto;                   /* 1 = the home strip starts the panorama with our IF-DSP (scopeauto=) */
 extern int rad_txboot;                     /* 1 = TX enabled at power-on (owner 2026-12-16; MENU > TX enable turns it off until power-off) */
 extern int rad_bootmute;                    /* 1 = after power-on AF 0 + MUTE (the night rule; bootmute=); 0 = af= / mute= (default since 20261215v06) */
+/* Front panel uses percentages. DSP, the station profile and CI-V keep
+ * the full byte. Only true silence/open and full scale get 0 and 100. */
+static inline int rad_percent(int raw)
+{
+    if (raw<=0) return 0;
+    if (raw>=255) return 100;
+    int p=(raw*100+127)/255;
+    return p<1?1:p>99?99:p;
+}
+static inline int rad_percent_raw(int pct, int original)
+{
+    if (pct<=0) return 0;
+    if (pct>=100) return 255;
+    return rad_percent(original)==pct?original:(pct*255+50)/100;
+}
 #define RAD_START_AF 51                     /* af= default (0..255): 0x33, the stock receiver's start-up AF (main/probes/audio_common/dsplink.h; 10 until 20261215v05) */
 int  rad_scope_strip(void);                 /* the panorama on, staying on the home screen; 0 ok */
 extern int rad_wf_speed, rad_3d_speed, rad_scope_acc, rad_scope_smooth;   /* history speeds (index 20 .. 0.5 lines/s), avg / peak, smoothing */
@@ -540,6 +683,7 @@ uint64_t rad_disp_hz(void);
 int  rad_freq_groups(uint64_t hz, char *o, int cap);
 int  rad_batt(int *pct, int *chg, int *src);
 int  ui_freq_band_edge(const struct uiw *w);
+int rad_pass_edges(int *lo,int *hi);
 int  rad_fil_edges(int mode, int fil, int *lo, int *hi);
 int  ui_sheet(int s);                       /* 1 = s is one of the home screen B sheets (BAND, MODE, FILTER) */
 /* ---- xvtr.c (20261218v30, owner 2026-12-18): transverter operation - the configured profiles are extra bands */
@@ -622,4 +766,15 @@ extern int am_val_font, am_val_w;           /* v99: the readout's font (UF_BOLD 
 extern int am_pm, am_pk_pm;                 /* the needle / peak needle per mille of the scale (tests) */
 extern int am_test[4];                      /* am_steptest: 10..90 % rise ms, overshoot per mille, 90..10 % fall ms, 2 % settle after the rise ms */
 extern uint32_t am_frames, am_us, am_us_max, am_face_us, am_face_pass_us, am_px;  /* needle redraws; the last / longest one (us); the face render (us); pixels the last redraw touched */
+int memcmp(const void *a,const void *b,__SIZE_TYPE__ n);
+
+/* Memory for receive-only shortcuts; never part of the TX band table. */
+struct owner_rx_band { const char *zh,*en; uint32_t lo,hi,def; int mode,step; };
+extern const struct owner_rx_band owner_rx_bands[15];
+extern int owner_rx_tab,rad_wl_on,rad_bt_on,rad_tm_gps;
+int owner_rx_index(uint32_t hz);
+uint32_t owner_rx_last(int i);
+void bi_wide_meter(int full);
+void owner_rx_pick(int i);
+
 #endif

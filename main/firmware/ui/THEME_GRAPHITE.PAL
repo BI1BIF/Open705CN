@@ -1,0 +1,21 @@
+# Neutral RGB565 surfaces. Signal and accent slots inherited in ui_theme_set.
+bg     #080808
+text   #F0F0F0
+dim    #B0B0B0
+line   #282828
+accent #66E8C0
+cyan   #CEF4E7
+key    #212121
+keyb   #505050
+scope  #080808
+wf     #080808
+hz     #F8F8F8
+barbg  #383838
+fill   #191919
+shade  #303030
+sel    #393939
+wfhi   #D6FFF0
+keyon  #101010
+cur    #66E8C0
+txwarn #FF6030
+txoff  #888888

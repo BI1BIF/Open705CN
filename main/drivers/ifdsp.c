@@ -64,23 +64,62 @@ static int m_xfer(uint32_t tx)
 static struct { uint8_t bins[IFD_SCOPE_BINS], fresh, span, flags; uint32_t seq, frames, bad, pads; } SC;
 static void reply(uint32_t v);
 uint32_t mif_scope_pad_words;               /* pad words read after frames (21C / 21D: 2 a frame; tests) */
-static int scope_word(uint32_t *w)
+#if BI_OWNER_BENCH
+struct ifd_scope40 ifd_sc40;
+static uint32_t sc40_previous;
+static int sc40_seq;
+#endif
+static int scope_word(uint32_t *w, int fast)
 {
     uint32_t t0 = pr_cycles();
     while (!dl_hsk0()) if (pr_cycles() - t0 > M_US(500)) return 0;
+#if BI_OWNER_BENCH
+    if (fast) return dl_scope40_word(w) == DL_OK;
+#else
+    (void)fast;
+#endif
     return dl_poll(w) == DL_OK;
 }
 static void scope_frame(uint32_t h)
 {
     unsigned n = (h >> 8) & 0xFFu;
     uint8_t b[IFD_SCOPE_BINS];
+    int fast = 0;
+#if BI_OWNER_BENCH
+    /* Same 60 payload words on the 500k/1M/2M RX links. No fast reads on
+     * TX, unknown codes, reserved flags or after a fault until cold boot. */
+    uint32_t wire = h & 0xFF00FFFCu;
+    fast = !ifd_sc40.fallback && (wire == 0xC6003C04u ||
+        wire == 0xC7003C04u || wire == 0xC8003C04u);
+    uint32_t begin = pr_cycles();
+#endif
     if (n != IFD_SCOPE_BINS / 4u) { SC.bad++; return; }
     for (unsigned k = 0; k < n; k++) {
         uint32_t w;
-        if (!scope_word(&w)) { SC.bad++; return; }
+        if (!scope_word(&w, fast)) {
+            SC.bad++;
+#if BI_OWNER_BENCH
+            if (fast) ifd_sc40.fallback = 1;
+#endif
+            return;
+        }
         if ((k & 7u) == 7u) bg_poll();              /* (the knobs are sampled there: a frame takes some ms) */
         b[4 * k] = (uint8_t)(w >> 24); b[4 * k + 1] = (uint8_t)(w >> 16); b[4 * k + 2] = (uint8_t)(w >> 8); b[4 * k + 3] = (uint8_t)w;
     }
+#if BI_OWNER_BENCH
+    if (fast) {
+        uint32_t us = (pr_cycles()-begin)/384u, t = pr_ms();
+        uint8_t seq = (uint8_t)(h>>16);
+        ifd_sc40.body_us = us;
+        if (us > ifd_sc40.max_us) ifd_sc40.max_us = us;
+        ifd_sc40.sum_us += us;
+        ifd_sc40.fast++;
+        if (sc40_previous && t-sc40_previous > 50u) ifd_sc40.late++;
+        if (sc40_previous && (uint8_t)(seq-sc40_seq) != 1u) ifd_sc40.lost++;
+        if (SC.fresh) ifd_sc40.overwritten++;
+        sc40_previous = t; sc40_seq = seq;
+    } else sc40_previous = 0;
+#endif
     memcpy(SC.bins, b, sizeof b);
     SC.span = (uint8_t)((h >> 24) & 0x0Fu); SC.seq = (h >> 16) & 0xFFu; SC.flags = (uint8_t)h; SC.frames++; SC.fresh = 1;
     /* 21C / 21D: 8 pad bytes after the 61 words, and the DSP holds the link (HSK0 high) until they are clocked out: read up to
@@ -259,7 +298,16 @@ int ifd_scope_poll(void)                    /* read what waits (a frame, status 
     if (dl_hsk0()) ifd_drain();
     return SC.fresh;
 }
-void ifd_scope_unfresh(void) { SC.fresh = 0; }
+void ifd_scope_unfresh(void)
+{
+    SC.fresh = 0;
+#if BI_OWNER_BENCH
+    sc40_previous = 0;
+#endif
+}
+#if BI_OWNER_BENCH
+uint32_t ifd_scope_errors(void) { return SC.bad; }
+#endif
 uint32_t ifd_scope_count(void) { return SC.frames; }
 int ifd_scope_frame(uint8_t bins[IFD_SCOPE_BINS], unsigned *span, unsigned *flags, uint32_t *frames)
 {

@@ -174,12 +174,34 @@ static float atan2f_(float y, float x)
     if (x < 0) r = 3.14159274f - r;
     return y < 0 ? -r : r;
 }
+#ifdef OWNER_VOICE_DV
+/* Late entry is tentative. A data-sync candidate alone must not unmute
+ * the speaker. Reuse the idle primary-header workspace for one contiguous
+ * 5x8 + 1 copy, bounded by a pair of data-sync vectors. */
+static void owner_dstar_slow(struct dstar_rx *d)
+{
+    if (!d->need_header || d->sdn<0) return;
+    unsigned size=d->sdn==40 ? 1u:5u;
+    if (d->sd[0]!=(0x50u|size) || d->sdn>40) { d->sdn=-1; return; }
+    memcpy(d->hb+d->sdn,d->sd+1,size);
+    d->sdn+=(int)size;
+    if (d->sdn!=DSTAR_HDR_BYTES) return;
+    d->sdn=-1;
+    const uint8_t *h=d->hb;
+    if ((h[0]&0x80) || ax25_crc(h,39)!=(uint16_t)(h[39]|(h[40]<<8))) { d->hdr_bad++;return; }
+    d->need_header=0; d->headers++;
+    if (d->cb) d->cb(d->user,DSTAR_EV_HEADER,h,DSTAR_HDR_BYTES);
+}
+#endif
 static void slow_byte3(struct dstar_rx *d, const uint8_t s[3])
 {
     for (int i = 0; i < 3; i++) d->sd[d->half * 3 + i] = (uint8_t)(s[i] ^ scr3[i]);
     if (!d->half) { d->half = 1; return; }
     d->half = 0;
     {
+#ifdef OWNER_VOICE_DV
+        owner_dstar_slow(d);
+#endif
         uint8_t t = d->sd[0] & 0xF0u, n = d->sd[0] & 0x0Fu;
         if (t == 0x30) {
             for (int i = 0; i < n && i < 5; i++) {
@@ -198,6 +220,17 @@ static void rx_bit(struct dstar_rx *d, int b)
     static uint32_t ds24, end32;
     if (!ds24) { ds24 = pat24(dsync); end32 = 0; for (int j = 2; j < 6; j++) for (int i = 0; i < 8; i++) end32 = end32 << 1 | ((endp[j] >> i) & 1u); }
     d->sr = d->sr << 1 | (uint32_t)b;
+#ifdef OWNER_VOICE_DV
+    if (d->st==2 && d->need_header && (d->sr&0x7fffffu)==((0xaau<<15)|FSYNC)) d->st=0;
+    if (!d->st && (d->sr&0xffffffu)==ds24) {
+        if (d->cb) d->cb(d->user,DSTAR_EV_END,0,0);
+        d->st=2; d->need_header=1; d->fbits=0; d->frame=1; d->half=d->sdn=0;
+        d->ngps=0; d->txt_mask=0; d->lost_sync=0; d->syncs++;
+        d->symbol_n=d->symbol_far=0; d->symbol_sum=d->symbol_energy=0;
+        d->dcd_s=d->samples|1u;
+        return;
+    }
+#endif
     if (d->st == 0) {
         if ((d->sr & 0x7FFFu) == FSYNC && (d->sr >> 15 & 0xFFu) == 0xAAu) { d->st = 1; d->nb = 0; d->dcd_s = d->samples | 1u; }   /* after bit sync 1010.. */
         return;
@@ -206,8 +239,17 @@ static void rx_bit(struct dstar_rx *d, int b)
         d->hb[d->nb++] = (uint8_t)b;
         if (d->nb == DSTAR_HDR_BITS) {
             uint8_t h[DSTAR_HDR_BYTES];
-            if (dstar_hdr_decode(d->hb, h) == 0) { d->headers++; if (d->cb) d->cb(d->user, DSTAR_EV_HEADER, h, DSTAR_HDR_BYTES); }
+            int good=dstar_hdr_decode(d->hb,h)==0;
+#ifdef OWNER_VOICE_DV
+            d->sdn=-1; d->need_header=!good;
+            if (!good && d->cb) d->cb(d->user,DSTAR_EV_END,0,0);
+#endif
+            if (good) { d->headers++; if (d->cb) d->cb(d->user,DSTAR_EV_HEADER,h,DSTAR_HDR_BYTES); }
             else d->hdr_bad++;
+#ifdef OWNER_VOICE_DV
+            d->symbol_n=d->symbol_far=0;
+            d->symbol_sum=d->symbol_energy=0;
+#endif
             d->st = 2; d->fbits = 0; d->frame = 0; d->half = 0; d->ngps = 0; d->txt_mask = 0; d->lost_sync = 0;
         }
         return;
@@ -215,7 +257,28 @@ static void rx_bit(struct dstar_rx *d, int b)
     /* frames */
     if ((d->sr & 0xFFFFFFFFu) == end32) { d->ends++; d->st = 0; if (d->cb) d->cb(d->user, DSTAR_EV_END, 0, 0); return; }
     d->fb[d->fbits++] = (uint8_t)b;
+#ifdef OWNER_VOICE_DV
+    /* The separate voice module sees the original nine air-order bytes,
+       including superframe zero. The resident APRS build keeps its old ABI. */
+    if (d->fbits == 96 && d->cb) {
+        /* Do not synthesize up to four superframes after a carrier vanishes
+           without a clean EOT. Check discriminator spread and reject the
+           broad, random phase of noise as well as a flat residual carrier. */
+        float n=(float)d->symbol_n;
+        int lost=n<160 || n>320 || d->symbol_far*3u>d->symbol_n ||
+            n*d->symbol_energy-d->symbol_sum*d->symbol_sum < (130.f*130.f)*n*n;
+        d->symbol_n=d->symbol_far=0;
+        d->symbol_sum=d->symbol_energy=0;
+        if (lost) { d->st=0; d->cb(d->user,DSTAR_EV_END,0,0);return; }
+        uint8_t v[9]={0};
+        for (int i=0;i<72;i++) v[i>>3]|=(uint8_t)(d->fb[i]<<(i&7));
+        d->cb(d->user,OWNER_VOICE_DV,v,9);
+    }
+#endif
     if ((d->sr & 0xFFFFFFu) == ds24 && d->fbits >= 24) {    /* the data sync ends a frame: frame 0 of a superframe */
+#ifdef OWNER_VOICE_DV
+        d->sdn=0;
+#endif
         d->syncs++; d->fbits = 0; d->frame = 1; d->half = 0; d->lost_sync = 0; d->dcd_s = d->samples | 1u;
         return;
     }
@@ -239,11 +302,17 @@ void dstar_rx_iq(struct dstar_rx *d, const int32_t *iq, int n)
         d->pi = i; d->pq = q;
         d->dc += 0.002f * (x - d->dc);                      /* the carrier offset */
         v = x - d->dc;
+#ifdef OWNER_VOICE_DV
+        if (d->st==2) {
+            d->symbol_n++; d->symbol_far+=(v>2700.f || v< -2700.f);
+            d->symbol_sum+=v; d->symbol_energy+=v*v;
+        }
+#endif
         d->pll = (int32_t)((uint32_t)d->pll + step);
         if ((v < 0) != (d->x1 < 0) && d->samples) {         /* a zero crossing: the bit edge, where the DPLL should read 0 */
             float tc = d->x1 / (d->x1 - v);                 /* 0..1 within the last sample interval */
             int32_t pc = (int32_t)((uint32_t)d->pll - (uint32_t)((1.0f - tc) * (float)step));
-            d->pll -= (int32_t)((float)pc * 0.25f);
+            d->pll = (int32_t)((uint32_t)d->pll - (uint32_t)(int32_t)((float)pc * 0.25f));
         }
         if (prev > 0 && d->pll < 0) {                       /* mid-bit (the wrap): value interpolated to the instant */
             float t = (float)(uint32_t)((uint32_t)d->pll - 0x80000000u) / (float)step, vm = v - (v - d->x1) * t;

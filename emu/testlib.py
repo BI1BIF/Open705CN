@@ -153,9 +153,15 @@ def sd_put(image, path, data):
 
 
 def sd_read(image, path):
-    d, img = _fsimg(image)
-    r = subprocess.run(["mcopy", "-n", "-i", _mi(img), "::/" + path.strip("/"), os.path.join(d, "o")], capture_output=True)
-    return rd(os.path.join(d, "o")) if r.returncode == 0 else None
+    # Test cards are whole FAT images. Release each temporary image before
+    # the next read, including the absent-file and mcopy-error paths.
+    with tempfile.TemporaryDirectory() as folder:
+        img = os.path.join(folder, "sd.img")
+        with open(img, "wb") as fp:
+            fp.write(image)
+        target = os.path.join(folder,"o")
+        r = subprocess.run(["mcopy", "-n", "-i", _mi(img), "::/" + path.strip("/"), target], capture_output=True)
+        return rd(target) if r.returncode == 0 else None
 
 
 def sd_ls(image, path="/"):

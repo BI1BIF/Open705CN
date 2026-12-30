@@ -1,5 +1,5 @@
 /* open705 product firmware - the 1 kHz RT-core tick (PRODUCT_FW_PLAN 2.4, milestone M2): OSTM0 in interval mode, its TINT
- * (GIC ID 134, edge) the ONLY interrupt this image enables. Built with TX_BUILD=1 only (TX_BUILD=0 keeps the M1 model: every
+ * (GIC ID 134, edge) the ONLY interrupt this image enables. Built with TX_BUILD=1 or the RX-only BI_OWNER profile (TX_BUILD=0 keeps the M1 model: every
  * interrupt masked, nothing here runs).
  *
  * What runs in the interrupt (start.S irq_entry -> irq_c): a millisecond counter and tx_irq() - the transmitter's interlocks and (v12)
@@ -102,7 +102,7 @@ void irq_watch(void)
                                                  * base (the cycle counter ran at another rate than the timers on the QEMU emulator) */
     volatile struct fw_crumb *c = FW_CRUMB;
     volatile uint32_t *h = FW_HANG_PCS;
-    if (iw_done || !boot_confirmed()) return;  /* (armed once confirm() has returned) */
+    if (iw_done || !boot_services_ready()) return;  /* (armed once confirm() has returned) */
     if (tick_ms != iw_tick || !iw_armed) { iw_tick = tick_ms; iw_cnt = now; iw_armed = 1; return; }
     if (now - iw_cnt < 3000u * 32000u) return;
     __asm__ volatile("mrs %0, cpsr" : "=r"(cpsr));
@@ -125,7 +125,7 @@ void irq_c(void)
 
 void tick_init(void)
 {
-#if TX_BUILD
+#if TX_BUILD || BI_OWNER
     REG8(STBCR5) = REG8(STBCR5) & (uint8_t)~0x02u; (void)REG8(STBCR5);     /* OSTM0 clock on (bit 1) */
     REG16(GPIO_PIBC(5)) = REG16(GPIO_PIBC(5)) | 0x0020u;                  /* v12: MICPTT P5_5 readable (an input since reset; tx.c mic_irq) */
     REG16(GPIO_PIBC(5)) = REG16(GPIO_PIBC(5)) | 0x0002u;                  /* 20261218v29: SENI P5_1 readable (the SEND jack input; tx.c send_irq) */
@@ -145,6 +145,6 @@ void tick_init(void)
     REG8(OSTM_TS) = 1;
     tick_on = 1;
     __asm__ volatile("cpsie i" ::: "memory");
-    log_printf("tick: OSTM0 1 kHz interrupt on (GIC %u): transmit interlocks run from the timer", ID_OSTM0);
+    log_printf("tick: OSTM0 1 kHz interrupt on (GIC %u): panel and watchdog time base", ID_OSTM0);
 #endif
 }

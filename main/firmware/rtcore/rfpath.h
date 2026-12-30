@@ -10,6 +10,7 @@ int  rfp_band(int row);                 /* the stock receive frames of band-tabl
 int  rfp_off(void);                     /* idle: chains zero, RESL low, selects released, PWRS reference given back; 1 = was on */
 void rfp_fault_reset(void);             /* safe_state(): pins only (the rails are dropped by the caller) */
 int  rfp_active(void);
+uint32_t rfp_epoch(void);
 int  rfp_row(void);                     /* band-table row of the selection, -1 = none / off */
 int  rfp_row_of(uint32_t hz);
 int  rfp_preamp(void);                  /* 0 off, 1, 2 */

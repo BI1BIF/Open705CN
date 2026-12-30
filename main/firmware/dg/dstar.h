@@ -36,6 +36,11 @@ int  gmsk_tx_run(struct gmsk_tx *t, int16_t *out, int n);
 struct dstar_rx {
     float pi, pq, lp, dc, x1;
     int32_t pll;
+#ifdef OWNER_VOICE_DV
+    unsigned int symbol_n, symbol_far;
+    float symbol_sum, symbol_energy;
+    uint8_t need_header;
+#endif
     uint32_t sr;                            /* the last 32 bits */
     uint8_t st;                             /* 0 search, 1 header, 2 frames */
     int nb;

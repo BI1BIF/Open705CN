@@ -118,7 +118,7 @@ static void geo(const struct uiw *w)
 }
 
 /* ---------------------------------------------------------------- colours */
-#define FACE_BG (ui_pal[K_BG])               /* v100 (owner 2026-12-23): the face is the screen's own background in every theme (v99: black) */
+#define FACE_BG (P.bezel)                    /* v100 (owner 2026-12-23): the face is the screen's own background in every theme (v99: black) */
 struct fpal { uint16_t ink, dim, red, needle, bezel, shield, label; };
 static struct fpal P;
 static void rgb8(uint16_t c, uint8_t *o) { o[0] = (uint8_t)((c >> 11) << 3 | (c >> 13)); o[1] = (uint8_t)(((c >> 5) & 63) << 2 | ((c >> 9) & 3)); o[2] = (uint8_t)((c & 31) << 3 | ((c >> 2) & 7)); }
@@ -129,6 +129,11 @@ static void palette(void)
     P.ink = ui_pal[K_TEXT]; P.dim = ui_pal[K_DIM]; P.needle = ui_pal[K_ACCENT]; P.bezel = ui_pal[K_BG];   /* 20261223v01 (owner: "why the frame?"): no frame - the bezel is the background */
     P.red = rad_theme == 0 ? RGB(0xFF, 0x4A, 0x3A) : rad_theme == 1 ? ui_pal[K_TEXT] : ui_pal[K_TXWARN];
     P.shield = ui_pal[K_SEL]; P.label = ui_pal[K_DIM];
+    if (ui_cur == SC_METER && !ui_scr[ui_cur].sd) {
+        P.bezel = RGB(3,13,24);
+        P.ink = RGB(252,253,254); P.dim = P.label = RGB(195,214,231);
+        P.needle = RGB(59,240,235); P.red = RGB(255,94,86);
+    }
 }
 
 /* ---------------------------------------------------------------- the face */
@@ -137,7 +142,7 @@ static int isq(int v) { int r = 0, b = 1 << 30; if (v <= 0) return 0; while (b >
 static void face_fill(int j0, int j1)       /* rows j0 .. j1 - 1 of the face: black (FACE_BG) inside a 1.5 px anti-aliased bezel, rounded corners */
 {
     uint8_t bz[3], bg[3];
-    rgb8(P.bezel, bz); rgb8(ui_pal[K_BG], bg);
+    rgb8(P.bezel, bz); rgb8(FACE_BG, bg);
     if (j1 > fh) j1 = fh;
     for (int j = j0; j < j1; j++) {
         uint16_t *row = gfx_fb + (fy + j) * LCD_W + fx;
@@ -340,7 +345,26 @@ static int face_render(int shown, int stage)
     {
         int sy = fy + fh - 2;
         disc(cx * 16, sy * 16, R_SHIELD * 16, sy + 1, P.shield);
-        uf_text(F_SMALL, cx - uf_width(F_SMALL, "open705") / 2, sy - 8, P.label, UF_BLEND, "open705");
+        if (ui_cur == SC_METER && !ui_scr[ui_cur].sd) {
+            /* Open705CN in 5 x 8 px cells. The 53 px mark stays under the
+             * existing 30 px pivot shield without moving the needle origin. */
+            static const uint8_t mark[9][8] = {
+                {14,17,17,17,17,17,14, 0}, /* O */
+                { 0, 0,30,17,17,30,16,16}, /* p */
+                { 0, 0,14,17,31,16,14, 0}, /* e */
+                { 0, 0,30,17,17,17,17, 0}, /* n */
+                {31, 1, 2, 4, 8, 8, 8, 0}, /* 7 */
+                {14,17,19,21,25,17,14, 0}, /* 0 */
+                {31,16,16,30, 1,17,14, 0}, /* 5 */
+                {14,17,16,16,16,17,14, 0}, /* C */
+                {17,25,25,21,19,19,17, 0}  /* N */
+            };
+            for (int i = 0; i < 9; i++)
+                for (int y = 0; y < 8; y++)
+                    for (int x = 0; x < 5; x++)
+                        if (mark[i][y] & (16 >> x))
+                            gfx_fb[(sy - 11 + y) * LCD_W + cx - 26 + 6*i + x] = P.label;
+        } else uf_text(F_SMALL, cx - uf_width(F_SMALL, "open705") / 2, sy - 8, P.label, UF_BLEND, "open705");
     }
     aa_clip(0, 0, LCD_W, LCD_H);
     for (int j = 0; j < fh; j++) memcpy(face + j * fw, gfx_fb + (fy + j) * LCD_W + fx, (size_t)fw * 2);
@@ -397,7 +421,7 @@ static char shown_val[24]; static int shown_peak = -1;
 #define VB_H 24
 #define PB_Y (VB_Y + VB_H + 1)
 #define PB_W 80
-#define PB_H 13
+#define PB_H 17 /* 13 px cap height, including CJK overshoot and descenders */
 int am_val_font, am_val_w;                  /* the readout's font (UF_BOLD, or UF_LB for a long text) and width in px (tests: <= VB_W, never clipped) */
 static void restore(int x, int y, int w, int h) { for (int j = 0; j < h; j++) memcpy(gfx_fb + (y + j) * LCD_W + x, face + (y + j - fy) * fw + (x - fx), (size_t)w * 2); }
 static int readouts(int full)                /* 1 = drawn (presented unless full) */
@@ -420,9 +444,13 @@ static int readouts(int full)                /* 1 = drawn (presented unless full
         shown_peak = am_peak_on;
         restore(VB_X, PB_Y, PB_W, PB_H);
         if (am_peak_on) {
-            uf_clip(VB_X, PB_Y, VB_X + PB_W, PB_Y + PB_H);
-            uf_text(F_SMALL, VB_X, PB_Y + 10, P.dim, UF_BLEND, "peak hold");
-            uf_clip(0, 0, LCD_W, LCD_H);
+            if (ui_cur == SC_METER && !ui_scr[ui_cur].sd)
+                bi_string(VB_X, PB_W, PB_Y + 14, bi_zh ? 13 : 11, P.dim, 0, bi_zh ? "峰值" : "Peak hold");
+            else {
+                uf_clip(VB_X, PB_Y, VB_X + PB_W, PB_Y + PB_H);
+                uf_text(F_SMALL, VB_X, PB_Y + 10, P.dim, UF_BLEND, "peak hold");
+                uf_clip(0, 0, LCD_W, LCD_H);
+            }
         }
         if (!full) gfx_present(VB_X, PB_Y, PB_W, PB_H);
         ch = 1;
@@ -483,12 +511,17 @@ static void build_step(void)                /* face stages for until ~6 ms of th
 }
 void am_widget(struct uiw *w, int full)
 {
-    uint32_t key = (uint32_t)rad_theme | (uint32_t)rad_meter_shown() << 4 | (uint32_t)w->x << 9 | (uint32_t)w->y << 18;   /* (what the face shows; "peak hold" is a readout) */
+    uint32_t key = (uint32_t)rad_theme | (uint32_t)rad_meter_shown() << 5 | (uint32_t)w->x << 9 | (uint32_t)w->y << 18;   /* (what the face shows; "peak hold" is a readout) */
+    if (ui_cur == SC_METER && !ui_scr[ui_cur].sd) key |= 1u << 29;
     if (!full && w->sig == key + 1) { if (building >= 0 && rad_view_can) { geo(w); build_step(); } return; }
     w->sig = key + 1;
     if (!rad_view_can) return;
     geo(w);
     if (!face_ok || key != face_key) {                              /* a new face: built over the next passes (the canvas keeps the rest) */
+        /* A cold face takes several main-loop passes. Show a status in
+           the lower half until stage 1 repaints that half, before caching. */
+        if (full && !ui_scr[ui_cur].sd)
+            bi_string(fx,fw,fy+fh*3/4,13,RGB565(195,214,231),1,bi_zh?"加载仪表":"Loading meter");
         face_ok = 0; building = 0; build_key = key; build_shown = rad_meter_shown(); build_us = 0;
         build_step();
         return;

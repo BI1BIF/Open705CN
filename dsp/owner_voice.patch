@@ -1,0 +1,90 @@
+--- a/src/scope.inc
++++ b/src/scope.inc
+@@ -163,7 +163,7 @@
+     R9 = 1023
+     DM(SC_MASK) = R9
+     R9 = SC_CAP
+-    R10 = TX_ENABLE             # RX-only: keep the SPI reply in SC_CAP, capture in the idle wide ring
++    R10 = DM(SC_TXW)            # RX: keep the reply in SC_CAP, capture in the idle wide ring
+     R11 = WR_RING
+     COMP(R10, R13)
+     IF EQ R9 = PASS R11
+@@ -244,6 +244,14 @@
+     COMP(R6, R5)
+     IF EQ RTS
+     DM(SC_TXW) = R7
++    R9 = DM(SC_SPAN)            # owner: narrow RX captures rolling samples, TX in the block
++    R10 = 4
++    COMP(R9, R10)
++    IF GE JUMP stx_wide
++    R7 = PASS R9
++    CALL sc_mode                # clear ring counts and window start, keep narrow span decimation
++    JUMP stx_rs
++stx_wide:
+     COMP(R7, R13)
+     IF EQ JUMP stx_rx
+     R7 = 0                      # the narrow parameters (1024 points, SC_ tables), then the wide axis of the code and no decimation
+@@ -295,10 +303,6 @@
+     R5 = TX_ENABLE              # (23a) a wide span while transmitting: the transmit monitor on the wide axis (owner: the transmitted
+     COMP(R5, R13)               # signal at every span). sc_txmon switches between the wide receive path and it
+     IF EQ JUMP sct0
+-    R5 = DM(SC_SPAN)
+-    R6 = 4
+-    COMP(R5, R6)
+-    IF LT JUMP sct0
+     R5 = DM(TXST)
+     R6 = 2
+     R7 = 0
+@@ -319,7 +323,7 @@
+     R5 = DM(SC_TIM)
+     R5 = R5 + 1
+     DM(SC_TIM) = R5
+-    R6 = TX_ENABLE
++    R6 = DM(SC_TXW)
+     COMP(R6, R13)
+     IF EQ JUMP sct_rx           # continuous narrow capture even during FFT / link
+     R6 = 7
+@@ -373,7 +377,7 @@
+     F8 = F8 * F10
+     DM(SC_AI) = R13
+     DM(SC_AQ) = R13
+-    R9 = TX_ENABLE
++    R9 = DM(SC_TXW)
+     COMP(R9, R13)
+     IF EQ JUMP sct_roll
+     R9 = DM(SC_N)
+@@ -645,7 +649,7 @@
+     R2 = DM(SC_B)
+     R3 = 32
+     R12 = DM(SC_MASK)
+-    R4 = TX_ENABLE
++    R4 = DM(SC_TXW)
+     R5 = 2047
+     COMP(R4, R13)
+     IF EQ R12 = PASS R5
+--- a/src/tx.inc
++++ b/src/tx.inc
+@@ -1799,7 +1799,11 @@
+     R4 = DM(TXMM)               # ---- source
+     R5 = 2
+     COMP(R4, R5)
+-    IF EQ JUMP tz_iq
++    IF NE JUMP ov_mic
++    R4 = DM(AP_MR)              # 7E 02 02 xx: mic to CPU only on explicit tap request
++    COMP(R4, R13)
++    IF EQ JUMP tz_iq            # keep direct IQ unchanged when tap not requested
++ov_mic:
+     F0 = DM(IN_MICH)            # (23S) the DC-blocked microphone (was IN_MIC: the codec's DC 0.017 FS went into the mix)
+     F1 = 2.0                    # (23W) make-up for the codec's mic amp 6 dB lower (+12 dB): the 23U drive; float, cannot overflow
+     F0 = F0 * F1
+@@ -1846,6 +1850,10 @@
+     R4 = DM(AP_MQ)              # (27A) the microphone term -> DCX_REC (7E 0C); 0 for the modulator unless the source is the mic mix;
+     COMP(R4, R13)               #   (27C) or the recorder: the modulation sum (src/apath.inc ap_tsel; both off: the 3 instructions of 27A)
+     IF NE CALL ap_tsel
++    R4 = DM(TXMM)               # never sum microphone audio into the direct-IQ RF path
++    R5 = 2
++    COMP(R4, R5)
++    IF EQ JUMP tz_iq
+     F2 = DM(IN_USB)
+     F3 = DM(GU)
+     F2 = F2 * F3

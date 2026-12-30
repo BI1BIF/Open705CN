@@ -73,12 +73,38 @@ struct dg_image {
     char     title[24];
 };
 int  dg_image(struct dg_image *o);                      /* 1 = there is a picture (the decoder running is SSTV / WEFAX) */
+uint16_t *dg_album(void); /* 320 x 240 history view, then 320 x 240 frozen save */
+int  dg_grid_km(int32_t lat,int32_t lon,int32_t lat2,int32_t lon2);
 int  dg_image_clear(void);                              /* forget the picture shown (not while one is being received) */
 #define DG_SSTV_LSB  0x10
 #define DG_WEFAX_LSB 0x10
 /* 20261218 (tools/cwnn): CW engines - dg_start(DG_CW, sub): sub 0 = the default (the neural reader, cwnn.h), 1 = the classic
  * decoder (digi_cw), 2 = the neural reader. dg_cw_info: one line for the DIGI screen ("neural 2 st 23 WPM 712 Hz +3 dB"). */
-enum { DG_CW_DEFAULT = 0, DG_CW_CLASSIC = 1, DG_CW_NEURAL = 2 };
+enum { DG_CW_DEFAULT = 0, DG_CW_CLASSIC = 1, DG_CW_NEURAL = 2, DG_CW_OWNER = 3, DG_CW_SKIM = 4 };
+/* J140 single-station panel and four-lane experimental reader share the
+ * decoder arena. Never cache a snapshot pointer across dg_stop / dg_poll. */
+struct dg_cw_cfg {
+    uint16_t hz, threshold;         /* Hz, linear PCM (0 = auto) */
+    uint8_t filter, speed, wpm;     /* wide/auto/fixed; auto/lock/manual */
+};
+struct dg_cw_line {
+    uint16_t hz;
+    uint8_t wpm, length;
+    char text[58];
+};
+struct dg_cw_view {
+    uint32_t blocks, letters;
+    uint16_t hz, length;
+    uint8_t wpm, head, next;
+    int16_t wave[80][2];           /* 640 ms: min/max for each 8 ms */
+    uint8_t level[33][20];         /* 300..1250 Hz in 50 Hz steps */
+    char text[384];
+    struct dg_cw_line line[4];
+    uint8_t columns[112][48];      /* experimental waterfall history */
+};
+const struct dg_cw_view *dg_owner_view(void);
+void dg_owner_cfg(struct dg_cw_cfg cfg);
+void dg_owner_clear(void);
 int  dg_cw_info(char *o, int cap);
 /* 20261219 (owner: CW Skimmer style): the CW decodes as one row per signal (dg/cwnn_rows.c). Each CW line joins the row of its
  * audio frequency (within 60 Hz) or opens one (the least recently heard row goes when all are taken); a row keeps the newest

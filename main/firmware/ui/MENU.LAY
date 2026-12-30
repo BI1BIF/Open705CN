@@ -1,30 +1,10 @@
-# 04 Menu - docs/ui_ref/Menu.dc.html halved: the setting groups as tiles (tap = open; MULTI = select, push = open); M4: 13 groups in a 4 x 4 grid (WLAN, Bluetooth); 20261218: 14 (Time), 15 (Spots)
-# 20261218 (UI consistency, docs/UI_CONSISTENCY.md): the common grid - header y 0..22 (title 14 px accent at x 8, info 11 px dim right
-# to x 472, rule at y 22), content y 28..222 on 8 px margins and 6 px gaps (4 columns x 8 / 125 / 242 / 359, 111 wide), the key row
-# y 226..270 (44 px, as the home screen's chips; 6 columns x 8 / 86 / 164 / 242 / 320 / 399); tiles and keys are chips (shared code)
+# Shared by the menu and ordinary settings. System update keeps its own controls.
 screen MENU
-label  title  8   0  200 22 text=MENU fg=accent tap=back
-label  saved  208 0  264 22 bind=saved fg=dim align=r font=small
+label  title  8   0  180 22 text=MENU fg=accent tap=back
+label  page   190 0  100 22 bind=page
+label  saved  298 0  174 22 bind=saved fg=dim align=r font=small
 sep    s1     0   22 480 1
-tile   g0    8   28  111 44 bind=menu.tile:0 tap=group.open:0
-tile   g1    125 28  111 44 bind=menu.tile:1 tap=group.open:1
-tile   g2    242 28  111 44 bind=menu.tile:2 tap=group.open:2
-tile   g3    359 28  111 44 bind=menu.tile:3 tap=group.open:3
-tile   g4    8   78  111 44 bind=menu.tile:4 tap=group.open:4
-tile   g5    125 78  111 44 bind=menu.tile:5 tap=group.open:5
-tile   g6    242 78  111 44 bind=menu.tile:6 tap=group.open:6
-tile   g7    359 78  111 44 bind=menu.tile:7 tap=group.open:7
-tile   g8    8   128 111 44 bind=menu.tile:8 tap=group.open:8
-tile   g9    125 128 111 44 bind=menu.tile:9 tap=group.open:9
-tile   g10   242 128 111 44 bind=menu.tile:10 tap=group.open:10
-tile   g11   359 128 111 44 bind=menu.tile:11 tap=group.open:11
-tile   g12   8   178 111 44 bind=menu.tile:12 tap=group.open:12
-tile   g13   125 178 111 44 bind=menu.tile:13 tap=group.open:13
-tile   g14   242 178 111 44 bind=menu.tile:14 tap=group.open:14
-tile   g15   359 178 111 44 bind=menu.tile:15 tap=group.open:15
-key    k1     8   226 72 44 text=BACK tap=back
-key    k2     86  226 72 44 text=SAVE tap=cfg.save
-key    k3     164 226 72 44 text=THEME tap=theme.next
-key    k4     242 226 72 44 text=BAND tap=screen:BAND
-key    k5     320 226 73 44 text=XVTR tap=screen:XVTR
-key    k6     399 226 73 44 text=F-INP tap=freq.entry
+list   l      8   27 401 240 rows=5 font=label
+key    prev   415 27 57 88 text=UP tap=menu.prev
+key    next   415 121 57 88 text=DOWN tap=menu.next
+key    back   415 215 57 52 text=BACK tap=back

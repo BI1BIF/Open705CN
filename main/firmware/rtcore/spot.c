@@ -223,6 +223,10 @@ struct dd { char call[SPOT_CALL_MAX + 1]; uint32_t mhz, t; };   /* t: ms_now() |
 enum { P_IDLE, P_DNS };
 enum { W_IDLE, W_DNS, W_CONN, W_SEND, W_RECV };
 static const char *const w_st_name[] = { "idle", "looking up", "connecting", "sending", "waiting for the answer" };
+/* Zeroed independently at startup. No socket or report format changes. */
+static struct pspot spot_pq[PQ] __attribute__((section(".spotbuf"),aligned(32)));
+static struct dd spot_dd[DD] __attribute__((section(".spotbuf"),aligned(32)));
+static struct wspot spot_wq[WQ] __attribute__((section(".spotbuf"),aligned(32)));
 static struct {
     uint32_t seq_seen;                              /* the last dg line looked at */
     char loc[7];                                    /* the locator in use: mygrid, or the GPS fix's (mygrid=auto), "" = none */
@@ -235,15 +239,12 @@ static struct {
     uint32_t p_ip, p_t_ip, p_t, p_next, p_t_desc, p_t_last, p_seq, p_sent, p_dgrams, p_dropped, p_failures;
     const char *p_why;
     int p_n;
-    struct pspot pq[PQ];
-    struct dd dd[DD];
     /* WSPRnet */
     uint8_t w_st, w_on, w_fails;
     int w_sd, w_len, w_pos, w_rn;
     uint32_t w_ip, w_t_ip, w_t, w_next, w_t_last, w_sent, w_dropped, w_failures;
     const char *w_why;
     int w_n;
-    struct wspot wq[WQ];
     char w_req[900], w_rx[64];
 } S = { .p_sd = -1, .w_sd = -1 };
 
@@ -269,7 +270,7 @@ static struct dd *dd_find(const char *call, uint32_t mhz, uint32_t now, int *rec
     struct dd *same = 0;
     *recent = 0;
     for (int i = 0; i < DD; i++) {
-        struct dd *e = &S.dd[i];
+        struct dd *e = &spot_dd[i];
         if (!e->t || !streq(e->call, call)) continue;
         if (age(now, e->t) < PSK_EVERY_MS) *recent = 1;             /* (any band: not twice in 5 minutes) */
         if (e->mhz == mhz && age(now, e->t) < 3600000u) same = e;  /* (this band: once an hour) */
@@ -278,9 +279,9 @@ static struct dd *dd_find(const char *call, uint32_t mhz, uint32_t now, int *rec
 }
 static void dd_put(const char *call, uint32_t mhz, uint32_t now)
 {
-    struct dd *e = &S.dd[0];
+    struct dd *e = &spot_dd[0];
     for (int i = 0; i < DD; i++) {                                  /* a free / expired slot, else the oldest */
-        struct dd *x = &S.dd[i];
+        struct dd *x = &spot_dd[i];
         if (!x->t || age(now, x->t) >= 3600000u) { e = x; break; }
         if (age(now, x->t) > age(now, e->t)) e = x;
     }
@@ -293,12 +294,12 @@ static void psk_take(const struct dg_line *l, const char *call, const char *grid
     struct dd *e = dd_find(call, mhz, now, &recent);
     if (e || recent) {                                              /* reported (or queued) already: a locator for a queued one */
         if (grid[0]) for (int i = 0; i < S.p_n; i++)
-            if (streq(S.pq[i].call, call) && S.pq[i].hz / 1000000u == mhz && !S.pq[i].grid[0]) snprintf_(S.pq[i].grid, sizeof S.pq[i].grid, "%s", grid);
+            if (streq(spot_pq[i].call, call) && spot_pq[i].hz / 1000000u == mhz && !spot_pq[i].grid[0]) snprintf_(spot_pq[i].grid, sizeof spot_pq[i].grid, "%s", grid);
         return;
     }
     if (S.p_n >= PQ) { S.p_dropped++; return; }
     {
-        struct pspot *p = &S.pq[S.p_n++];
+        struct pspot *p = &spot_pq[S.p_n++];
         snprintf_(p->call, sizeof p->call, "%s", call); snprintf_(p->grid, sizeof p->grid, "%s", grid);
         p->mode = l->mode; p->snr = (int8_t)(l->snr < -128 ? -128 : l->snr > 127 ? 127 : l->snr); p->hz = (uint32_t)l->rf_hz; p->t = l->utc_s;   /* (lines() passes only rf_hz < 2^32 here) */
     }
@@ -308,7 +309,7 @@ static void wn_take(const struct dg_line *l, const char *call, const char *grid,
 {
     struct wspot *w;
     if (S.w_n >= WQ) { S.w_dropped++; return; }
-    w = &S.wq[S.w_n++];
+    w = &spot_wq[S.w_n++];
     snprintf_(w->call, sizeof w->call, "%s", call); snprintf_(w->grid, sizeof w->grid, "%s", grid);
     w->snr = l->snr; w->dt_cs = l->dt_cs; w->dbm = (int8_t)dbm; w->hz = l->rf_hz; w->dial = l->rf_hz - l->audio_hz; w->t = l->utc_s;
 }
@@ -348,7 +349,7 @@ static int psk_fixed(int desc) { return 16 + (desc ? (int)sizeof rx_tmpl + (int)
 static int psk_full(uint32_t now)                   /* the queue fills a datagram */
 {
     int n = psk_fixed(psk_desc(now)) + 3;
-    for (int i = 0; i < S.p_n; i++) if ((n += rec_len(&S.pq[i])) > SPOT_DGRAM) return 1;
+    for (int i = 0; i < S.p_n; i++) if ((n += rec_len(&spot_pq[i])) > SPOT_DGRAM) return 1;
     return S.p_n >= PQ;
 }
 static int psk_build(uint32_t unix_s, int desc, int *nrec)          /* the datagram's length; *nrec = sender records in it */
@@ -362,8 +363,8 @@ static int psk_build(uint32_t unix_s, int desc, int *nrec)          /* the datag
     m += pstr(set + m, spot_cfg.call); m += pstr(set + m, S.loc); m += pstr(set + m, sw);
     n += pad4(set, m);
     set = b + n; p16be(set, 0x9993); m = 4;                         /* the sender records, back to back */
-    while (k < S.p_n && n + m + rec_len(&S.pq[k]) + 3 <= SPOT_DGRAM) {
-        const struct pspot *p = &S.pq[k++];
+    while (k < S.p_n && n + m + rec_len(&spot_pq[k]) + 3 <= SPOT_DGRAM) {
+        const struct pspot *p = &spot_pq[k++];
         uint8_t *r = set + m;
         int j = pstr(r, p->call);
         p32be(r + j, p->hz); j += 4;
@@ -400,7 +401,7 @@ static void psk_send(uint32_t now)
     if (r < 0) { p_sock_drop(); p_fail("send failed", now); return; }
     S.p_seq += (uint32_t)k; S.p_sent += (uint32_t)k; S.p_dgrams++; S.p_fails = 0; S.p_why = 0; S.p_t_last = ms_stamp_of(now); S.p_st = P_IDLE;
     if (desc) { S.p_t_desc = now; if (S.p_ndesc < 3) S.p_ndesc++; }
-    S.p_n -= k; memmove(S.pq, S.pq + k, (size_t)S.p_n * sizeof S.pq[0]);
+    S.p_n -= k; memmove(spot_pq, spot_pq + k, (size_t)S.p_n * sizeof spot_pq[0]);
     S.p_next = now + PSK_EVERY_MS;
     log_printf("spot: PSKReporter: %d spots in %d bytes%s, %d queued", k, len, desc ? " (with the templates)" : "", S.p_n);
 }
@@ -475,7 +476,7 @@ static void w_fail(const char *why, uint32_t now, int drop)
     uint32_t b = backoff(S.w_fails);
     w_close();
     S.w_why = why; S.w_st = W_IDLE; S.w_failures++;
-    if (drop && S.w_n) { S.w_n--; memmove(S.wq, S.wq + 1, (size_t)S.w_n * sizeof S.wq[0]); S.w_dropped++; }
+    if (drop && S.w_n) { S.w_n--; memmove(spot_wq, spot_wq + 1, (size_t)S.w_n * sizeof spot_wq[0]); S.w_dropped++; }
     if (S.w_fails) S.w_ip = 0;                                      /* (looked up again from the second failure on) */
     S.w_next = now + b;
     if (S.w_fails < 255) S.w_fails++;
@@ -490,8 +491,8 @@ static void wn_answer(uint32_t now)                                 /* the statu
     if (code == 200) {
         w_close();
         S.w_sent++; S.w_fails = 0; S.w_why = 0; S.w_t_last = ms_stamp_of(now); S.w_st = W_IDLE; S.w_next = now;
-        log_printf("spot: WSPRnet: %s sent (%d queued)", S.wq[0].call, S.w_n - 1);
-        S.w_n--; memmove(S.wq, S.wq + 1, (size_t)S.w_n * sizeof S.wq[0]);
+        log_printf("spot: WSPRnet: %s sent (%d queued)", spot_wq[0].call, S.w_n - 1);
+        S.w_n--; memmove(spot_wq, spot_wq + 1, (size_t)S.w_n * sizeof spot_wq[0]);
         return;
     }
     if (!code) { w_fail("no HTTP answer", now, 0); return; }
@@ -526,7 +527,7 @@ static void wn_poll(uint32_t now, int kick)
         return;
     case W_CONN:
         if (S.w_sd < 0) {                                           /* one step: the socket + sl_Connect */
-            if ((S.w_len = wn_request(&S.wq[0])) < 0) { w_fail("request too long", now, 1); return; }
+            if ((S.w_len = wn_request(&spot_wq[0])) < 0) { w_fail("request too long", now, 1); return; }
             if ((S.w_sd = wli_tcp_open()) < 0) { int e = S.w_sd; S.w_sd = -1; log_printf("spot: WSPRnet socket: %s (%d)", wli_errstr(e), e); w_fail("no TCP socket", now, 0); return; }
             if ((r = wli_connect_start(S.w_sd, S.w_ip, WN_PORT)) < 0) { w_fail("connect not sent", now, 0); return; }
             S.w_t = now;

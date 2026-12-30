@@ -1,12 +1,12 @@
 # the choices of one setting (enumerations, on / off, images), with the item as its title.
 # Tap a choice = take it (the current one is marked as in use: shade, accent ring and name); MULTI moves, MULTI push = OK; CANCEL = the value before.
-# 20261218 (UI consistency, docs/UI_CONSISTENCY.md): as GROUP - header + rule, the list y 28..223, the key row y 226..270 (4 columns)
+# 20261218 (UI consistency, docs/UI_CONSISTENCY.md): as GROUP - header + rule, the list y 28..223, the key row y 238..269 (4 columns)
 screen CHOICE
-label  name   8   0  340 22 bind=edit.name fg=accent
-label  page   348 0  124 22 bind=page fg=dim align=r font=small
+label  name   8   0  178 22 bind=edit.name fg=accent
+label  page   190 0  100 22 bind=page fg=dim align=c font=small
 sep    s1     0   22 480 1
 list   l      8   28 464 195 rows=5 font=label
-key    cancel 8   226 111 44 text=CANCEL tap=edit.cancel
-key    prev   125 226 111 44 text="<" tap=menu.prev
-key    next   242 226 111 44 text=">" tap=menu.next
-key    ok     359 226 111 44 text=OK tap=edit.ok style=ctx
+key    cancel 8   238 111 32 text=CANCEL tap=edit.cancel
+key    prev   125 238 111 32 text="<" tap=menu.prev
+key    next   242 238 111 32 text=">" tap=menu.next
+key    ok     359 238 111 32 text=OK tap=edit.ok style=ctx

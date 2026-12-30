@@ -28,7 +28,7 @@ vectors:
     ldr pc, [pc, #0x18]
     ldr pc, [pc, #0x18]
     ldr pc, [pc, #0x18]
-#if TX_BUILD
+#if TX_BUILD || BI_OWNER
     .word reset_h, undef_h, svc_h, pabt_h, dabt_h, rsvd_h, irq_entry, fiq_h
 #else
     .word reset_h, undef_h, svc_h, pabt_h, dabt_h, rsvd_h, irq_h, fiq_h
@@ -68,6 +68,11 @@ reset_h:
 2:  cmp   r0, r1
     strlo r2, [r0], #4
     blo   2b
+    ldr   r0, =__spot_begin
+    ldr   r1, =__spot_end
+9:  cmp   r0, r1
+    strlo r2, [r0], #4
+    blo   9b
     ldr   r0, =__fastbss_start          /* 20261219v14: the UI's cached buffers (main/firmware/link.ld .fastbss) */
     ldr   r1, =__fastbss_end
 4:  cmp   r0, r1
@@ -174,7 +179,7 @@ read_ifar: mrc p15, #0, r0, c6, c0, #2
 irq_entry:
     sub   lr, lr, #4
     push  {r0-r3, r12, lr}
-#if TX_BUILD                                /* (the installer builds this file with TX_BUILD=0 and no tick.c) */
+#if TX_BUILD || BI_OWNER                                /* (the installer builds this file with TX_BUILD=0 and no tick.c) */
     ldr   r0, =irq_pc                   /* 20261218: the interrupted PC (rtcore/tick.c hang_tick) */
     str   lr, [r0]
 #endif

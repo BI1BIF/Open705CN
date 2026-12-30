@@ -8,7 +8,7 @@
  *  0x20300000-0x204FFFFF  BSS
  *  0x20500000-0x206FFFFF  API rings (section .rings, M1) + stream rings, audio DMA (uncached once the MMU is on)
  *  0x20700000-0x208FFFFF  digi arena (from M3)
- *  0x20900000-0x209DFFFF  LCD front buffer (main/probes/common/lcd.h LCD_FB_ADDR) + app back buffer
+ *  0x20900000-0x209DFFFF  LCD front buffer (main/probes/common/lcd.h LCD_FB_ADDR) + app back buffer + ATV scan page at 0x20980000
  *  0x209E0000-0x209EFFFF  no-init crumbs (fault record of the last start)
  *  0x209F0000-0x209FFFFF  stacks: SVC 44 KiB, SYS/ABT/UND/IRQ/FIQ 4 KiB each
  */
@@ -35,7 +35,15 @@ SECTIONS
   .arena (NOLOAD) : { __arena_bss_start = .; *libdigi.a:*(.bss*) . = ALIGN(8); __arena_bss_end = .; . = ALIGN(4096); __dg_arena_start = .; } > ARENA
   __dg_arena_end = 0x20900000;
   .rings (NOLOAD) : { __rings_start = .; *(.rings*) . = ALIGN(32); __rings_end = .; } > RING      /* main/firmware/api/api.c: set up by api_rings_init() */
-  ASSERT(__rings_end <= 0x20560000, "the rings run into the UI's cached tables (.fastbss at 0x20560000)")
+  /* The 80 KiB above the ring high-water mark is CPU-only.
+   * Full-field overwrites precede every read after reset or loss of lock. */
+  ASSERT(__rings_end <= 0x2053c000, "ring reaches the CPU work area")
+  .spotbuf 0x2053c000 (NOLOAD) : { __spot_begin = .; *(.spotbuf) . = ALIGN(32); __spot_end = .; }
+  ASSERT(__spot_end <= 0x2053e000, "report queues reach the PAL work area")
+  .tvscratch 0x2053e000 (NOLOAD) : { *(.tvscratch) . = ALIGN(32); }
+  ASSERT(. <= 0x20550000, "PAL workspace reaches the ATV decoder buffer")
+  .tvbuf 0x20550000 (NOLOAD) : { *(.tvbuf) . = ALIGN(32); }
+  ASSERT(. <= 0x20560000, "ATV CPU buffer overlaps the UI")
   /* 20261220v17: the UI's hot buffers, CACHED (write-back, 4 KiB pages of the MiB 0x205: rtcore/mmu.c), outside IMG (v14 had them
    * there: 370 KiB of the image's code room). Two free stretches of the ring MiB (nothing else uses them: the rings end at
    * ~0x20534000, the TX audio ring is 0x20580000-0x205A0040, the RX audio area 0x205B0000-0x205BFFFF is reserved, the IQ ring starts at

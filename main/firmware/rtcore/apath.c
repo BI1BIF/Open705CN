@@ -19,7 +19,7 @@
  *                                     mic delay line + up to two 100 ms DMA sets (txa.c SETF) + what waits here.
  *   apath_rx_play / apath_rx_mute     CPU PCM to the speaker / phones / BT headset in receive (IF-DSP 7E 0D 00 vv): the samples go into
  *                                     a ring (at most APATH_RXQ = 2048 waiting: 256 ms at 8 kS/s; the return value is what was taken),
- *                                     txa.c plays them on DCR_PLAY (SSIF0 transmit in receive, 50 ms register sets, linear interpolation
+ *                                     txa.c plays them on DCR_PLAY (SSIF0 transmit in receive, 30 ms DMR or 50 ms default sets, linear interpolation
  *                                     to 48 kS/s; underrun = silence, counted) and the IF-DSP adds DCR_PLAY L x 0.5 to the receive audio
  *                                     after the AF gate, before the AF level law (the volume follows AF; the radio's MUTE applies).
  *                                     The playback starts with the first apath_rx_play (word 7E 0D 00 01 | mute << 1) and stops after
@@ -30,6 +30,9 @@
  *                                     receiver's. Latency: the queue (the playback starts once 100 ms wait, or 100 ms after the first
  *                                     sample) + 50..100 ms (DMA sets) + 1 DSP frame. */
 #include "rt.h"
+#if BI_OWNER_BENCH
+#include "owner_voice.h"
+#endif
 #include "api.h"
 #include "tx.h"
 #include "ifdsp.h"
@@ -152,9 +155,16 @@ __attribute__((section(".text.keep.apath_mic_inject"))) int apath_mic_inject(con
 __attribute__((section(".text.keep.apath_mic_room"))) int apath_mic_room(void) { return (int)(MICQ - (P.mic_h - P.mic_t)); }
 
 /* ---- receive playback ----------------------------------------------------------------------------------------------------- */
+#if BI_OWNER_BENCH
+int ov_dmr_playback(void);
+#endif
 static void sync0d(void)                                        /* the 7E 0D word the IF-DSP should have, sent when it differs */
 {
     uint32_t w = W0D | (txa_play_running() ? 1u : 0u) | (P.mute ? 2u : 0u);
+#if BI_OWNER_BENCH
+    /* Only decoded voice, only receiver muted. Preserve ordinary playback. */
+    if (w == (W0D | 3u) && ov_dmr_playback()) w |= 4u;
+#endif
     if (w == P.w0d_sent || tx_rx_busy() || !rx_running() || !caps_ok()) return;
     if (rx_ap_word(w) == O705_OK) { P.w0d_sent = w; log_printf("apath: IF-DSP word %08x (playback %s, receiver %s)", w, (w & 1u) ? "on" : "off", (w & 2u) ? "muted" : "heard"); }
 }
@@ -171,8 +181,105 @@ static void sync0c(void)
     P.w0c_sent = w;
     log_printf("apath: IF-DSP word %08x (%s)", w, (w & 1u) ? "microphone -> CPU" : (w & 2u) ? "the recorder: receive audio / modulation -> CPU" : "DCX_REC off");
 }
+#if BI_OWNER_BENCH
+/* Silence after the last decoded block counts as padding until more speech
+ * arrives on this same link. Keep the legacy raw underrun count unchanged. */
+static struct {
+    uint32_t last_under, resumed, gaps;
+    uint32_t hold_ms, last_pad, restarts, edge, mode;
+    int16_t origin;
+    uint8_t fade, seeded;
+    int dmr;
+    int16_t hist[16];
+} playback;
+/* Only the 8 kHz owner speech feed. A 3.4 kHz Hann-windowed interpolator
+ * suppresses images around 8 kHz. Q14, unity DC gain for each phase,
+ * seven and a half samples delay. See tools/open705_rx36/fir.py. */
+static const int16_t voice_interp[6][16] __attribute__((aligned(4)))={
+    {6,-67,180,-244,70,621,-2422,10048,10048,-2422,621,70,-244,180,-67,6},
+    {8,-79,243,-439,493,-94,-1485,12109,7524,-2711,1090,-288,-43,98,-45,3},
+    {5,-72,265,-580,897,-953,111,13459,4834,-2450,1273,-526,122,20,-22,1},
+    {-4,-39,228,-620,1187,-1801,2278,13926,2278,-1801,1187,-620,228,-39,-4,0},
+    {-22,20,122,-526,1273,-2451,4834,13461,111,-953,897,-580,265,-72,5,0},
+    {-45,98,-43,-288,1091,-2711,7525,12110,-1485,-94,493,-439,243,-79,8,0},
+};
+static inline int32_t voice_up(int32_t sample, unsigned phase)
+{
+    if (!phase) {
+        for (int j=15;j>0;--j) playback.hist[j]=playback.hist[j-1];
+        playback.hist[0]=(int16_t)sample;
+    }
+    int32_t acc=0;
+#if defined(__ARM_FEATURE_DSP)
+    /* Integer DSP extension, not NEON: rtcore must preserve FP state.
+     * Adjacent products fit in 32 bits even with saturated input. */
+    for (int j=0;j<16;j+=2) {
+        uint32_t a,b;
+        __builtin_memcpy(&a,&voice_interp[phase][j],4);
+        __builtin_memcpy(&b,&playback.hist[j],4);
+        __asm__("smlad %0,%1,%2,%0" : "+r"(acc) : "r"(a),"r"(b));
+    }
+#else
+    for (int j=0;j<16;++j) acc+=voice_interp[phase][j]*playback.hist[j];
+#endif
+    int32_t v=(acc+8192)>>14;
+    /* Only soften interpolator overshoot. Speech below 28k is unchanged. */
+    int a=v<0?-v:v;
+    if(a>28000) a=28000+4700*(a-28000)/(4700+a-28000);
+    return v<0?-a:a;
+}
+/* Cold start, before DMA is enabled. Leave a full block of voice in
+ * reserve, so a delayed IQ group does not empty the next refill. */
+int ov_seed_second(void) {
+    uint32_t count=P.rx_h-P.rx_t;
+    /* Require 60 ms, including one full block in reserve. */
+    if (playback.dmr && !ov_claim && P.rx_rate==8000u &&
+        ((ov_status.mode==VDMR && count>=480u) ||
+         (ov_status.mode==VDS && count>=480u) ||
+         /* A full NXDN/YSF/P25 burst is longer than a DMA block. Seed
+          * only when a complete extra block is already buffered. */
+         (ov_status.mode==VNX && count>=640u+240u) ||
+         (ov_status.mode==VYSF && count>=800u+240u) ||
+         (ov_status.mode==VP25 && count>=1440u+240u))) {
+        playback.seeded=1;
+        return 1;
+    }
+    return 0;
+}
+int ov_dmr_playback(void) { return playback.dmr; }
+void ov_rx_summary(uint32_t restarts, uint32_t frames)
+{
+    if (!playback.dmr) return;
+    log_printf("txa: DMR block %u ms, gaps %u, resumed zeros %u, final zeros %u, link restarts %u",
+               frames / 48u, playback.gaps, playback.resumed, P.rx_under - playback.last_under, restarts);
+    playback.last_pad=P.rx_under-playback.last_under;
+    playback.restarts=restarts;
+    playback.dmr = 0;
+}
+/* Service snapshot. m and n refer to the current demodulator. seg, hold,
+ * miss and tail refer to the current/last digital playback segment only.
+ * A trailing empty queue is not a mid-call gap until PCM actually returns. */
+extern uint32_t voice_early_chunks,voice_early_ms;
+int ov_rx_diag(char *out,int cap)
+{
+    return snprintf_(out,cap,"RX705/1 m=%u n=%u bad=%u drop=%u seg=%u on=%u q=%u hold=%u seed=%u gaps=%u miss=%u tail=%u jump=%u rst=%u iq10=%u",
+        (unsigned)ov_status.mode,ov_status.rx.frames,ov_status.rx.failed,ov_status.rx.dropped,
+        playback.mode,(unsigned)playback.dmr,playback.dmr?P.rx_h-P.rx_t:0u,
+        playback.hold_ms,(unsigned)playback.seeded,playback.gaps,playback.resumed,
+        playback.dmr?P.rx_under-playback.last_under:playback.last_pad,playback.edge,playback.restarts,voice_early_chunks);
+}
+#endif
 static void play_on(void);
+#if BI_OWNER_BENCH
+/* One IQW and one SSIF0 set both last 50 ms. Prime to one set on a
+ * cold link. On re-lock the next refill may be due immediately, so
+ * keep 30 ms more in reserve. No new ring or change to other rates. */
+enum { TV_IDLE, TV_PRIME, TV_LIVE };
+static uint8_t tv_audio;
+static int rx_enqueue(const int16_t *s, int n, int rate, int tv)
+#else
 int apath_rx_play(const int16_t *s, int n, int rate)
+#endif
 {
     uint32_t q; int k;
     if (n <= 0 || !ok_rate(rate)) return 0;
@@ -187,30 +294,112 @@ int apath_rx_play(const int16_t *s, int n, int rate)
     if (k > n) k = n;
     for (int i = 0; i < k; i++) P.rx[(P.rx_h + (uint32_t)i) % RXQ] = s[i];
     if (q == 0 && k) P.rx_first = ms_now();                     /* (the first samples after an empty queue) */
+#if BI_OWNER_BENCH
+    if (k && playback.dmr && P.rx_under != playback.last_under) {
+        /* Only after a real gap, ease the first 4 ms in from the decayed
+         * last sample. No re-buffering or gain change on intact speech. */
+        int step=(int)s[0]-P.rx_s1;
+        uint32_t edge=(uint32_t)(step<0?-step:step);
+        if (edge>playback.edge) playback.edge=edge;
+        playback.origin=(int16_t)P.rx_s1;
+        playback.fade=32;
+        playback.resumed += P.rx_under - playback.last_under;
+        playback.gaps++;
+        playback.last_under = P.rx_under;
+    }
+#endif
     P.rx_h += (uint32_t)k; P.rx_taken += (uint32_t)k;
     P.rx_last = ms_now();
-    if (!txa_play_running() && P.rx_h - P.rx_t >= P.rx_rate / 10u) play_on();   /* 100 ms waiting = the two DMA sets: a start without a gap */
+#if BI_OWNER_BENCH
+    if (tv) {
+        int running=txa_play_running();
+        if (tv_audio==TV_IDLE || !running) tv_audio=TV_PRIME;
+        if (P.rx_h-P.rx_t>=(running?960u:600u)) {
+            if (!running) play_on();
+            tv_audio=txa_play_running()?TV_LIVE:TV_PRIME;
+        }
+        return k;
+    }
+    tv_audio=TV_IDLE;
+#endif
+    if (!txa_play_running() && P.rx_h-P.rx_t>=P.rx_rate/10u) play_on();
     return k;
 }
+#if BI_OWNER_BENCH
+int apath_rx_play(const int16_t *s, int n, int rate) { return rx_enqueue(s,n,rate,0); }
+int apath_tv_play(const int16_t *s, int n) { return rx_enqueue(s,n,12000,1); }
+#endif
 static void play_on(void)                                       /* (apath_rx_play, apath_poll) the playback starts: SSIF0, then the word */
 {
-    if (txa_play_start()) { P.rx_dropped += P.rx_h - P.rx_t; apath_rx_dropped = P.rx_dropped; P.rx_t = P.rx_h; return; }   /* (no frame clock: dropped) */
+#if BI_OWNER_BENCH
+    memset(&playback, 0, sizeof playback);
+    playback.last_under = P.rx_under;
+    playback.dmr = (ov_status.mode >= VDMR && ov_status.mode <= VNX && P.rx_rate == 8000u && !ov_claim);
+    if (playback.dmr) {
+        playback.mode=(uint32_t)ov_status.mode;
+        playback.hold_ms=ms_now()-P.rx_first;
+    }
+#endif
+    if (txa_play_start()) {
+#if BI_OWNER_BENCH
+        playback.dmr = 0;
+#endif
+        P.rx_dropped += P.rx_h - P.rx_t;
+        apath_rx_dropped = P.rx_dropped;
+        P.rx_t = P.rx_h;
+        return;
+    }
     sync0d();
 }
-void apath_rx_fill(uint32_t *b, uint32_t n)                    /* txa.c: n DCR_PLAY frames, L = sample << 16 (interpolated), R = 0 */
+void apath_rx_fill(uint32_t *b, uint32_t n)                    /* txa.c: n DCR_PLAY frames, L = interpolated sample << 16, R = L for voice, otherwise 0 */
 {
+#if BI_OWNER_BENCH
+    if (tv_audio==TV_PRIME) { memset(b,0,n*8u); return; }
+    uint32_t voice_begin=playback.dmr?rt_us_now():0;
+#endif
     uint32_t div = P.rx_div ? P.rx_div : 1u;
     for (uint32_t k = 0; k < n; k++) {
         int32_t v;
         if (P.rx_sub == 0) {
             P.rx_s0 = P.rx_s1;
-            if (P.rx_t != P.rx_h) { P.rx_s1 = P.rx[P.rx_t++ % RXQ]; P.rx_played++; }
-            else { P.rx_s1 = 0; P.rx_under++; }
+            if (P.rx_t != P.rx_h) {
+                P.rx_s1 = P.rx[P.rx_t++ % RXQ]; P.rx_played++;
+#if BI_OWNER_BENCH
+                if (playback.dmr && playback.fade) {
+                    int left=--playback.fade;
+                    P.rx_s1=(P.rx_s1*(32-left)+playback.origin*left)/32;
+                }
+#endif
+            }
+            else {
+#if BI_OWNER_BENCH
+                /* Slew toward silence if a whole decoded burst is late. */
+                if(playback.dmr) P.rx_s1=P.rx_s0*15/16;
+                else
+#endif
+                    P.rx_s1=0;
+                P.rx_under++;
+            }
         }
+#if BI_OWNER_BENCH
+        if (playback.dmr && div==6u) v=voice_up(P.rx_s1,P.rx_sub);
+        else
+#endif
         v = P.rx_s0 + (P.rx_s1 - P.rx_s0) * (int32_t)P.rx_sub / (int32_t)div;
         if (++P.rx_sub >= div) P.rx_sub = 0;
-        b[2u * k] = (uint32_t)v << 16; b[2u * k + 1u] = 0;
+        uint32_t word=(uint32_t)v << 16;
+        b[2u * k] = word;
+#if BI_OWNER_BENCH
+        /* A slot slip cannot alternate between programme and silence.
+         * TX MOD uses its own fill path and strictly separate channels. */
+        b[2u * k + 1u] = playback.dmr ? word : 0;
+#else
+        b[2u * k + 1u] = 0;
+#endif
     }
+#if BI_OWNER_BENCH
+    if (playback.dmr) ov_time_add(OVT_PLAY,rt_us_now()-voice_begin);
+#endif
 }
 void apath_rx_mute(int on) { P.mute = (uint8_t)(on != 0); used = 1; sync0d(); }   /* (FreeDV calls it first: the IF-DSP is asked in receive) */
 void apath_cap_reset(void) { cap_ap = -1; }                     /* (tests, console: ask again) */
@@ -222,6 +411,13 @@ void apath_key_end(void)
 }
 void apath_poll(void)
 {
+#if BI_OWNER_BENCH
+    if (tv_audio==TV_PRIME && P.rx_h!=P.rx_t && ms_now()-P.rx_last>150u) {
+        P.rx_dropped+=P.rx_h-P.rx_t;
+        apath_rx_dropped=P.rx_dropped;
+        P.rx_t=P.rx_h;
+    }
+#endif
     if (txa_play_running()) {
         if (tx_rx_busy()) { txa_play_stop(); P.rx_h = P.rx_t; }  /* (a key-up: the IF-DSP dropped the playback itself) */
         else if (P.rx_t == P.rx_h && ms_now() - P.rx_last > APATH_IDLE_MS) {
@@ -230,7 +426,23 @@ void apath_poll(void)
             txa_play_stop();
         }
     }
-    if (!txa_play_running() && P.rx_h != P.rx_t && !tx_rx_busy() && rx_running() && ms_now() - P.rx_first > 100u) play_on();   /* (less than 100 ms came: started anyway) */
+    if (!txa_play_running() && P.rx_h != P.rx_t && !tx_rx_busy() && rx_running()) {
+        uint32_t age=ms_now()-P.rx_first;
+        unsigned hold=100;
+        int can_start=1;
+#if BI_OWNER_BENCH
+        /* DMR: retain the 55 ms margin for full-set delivery. Only use
+         * the shorter hold while live 10 ms prefixes keep arriving.
+         * D-STAR: three good 20 ms frames give one block in reserve. */
+        if(!ov_claim && P.rx_rate==8000u && P.rx_h-P.rx_t>=480u) {
+            int live=voice_early_chunks && ms_now()-voice_early_ms<=22u;
+            if(ov_status.mode==VDMR)hold=live ? 30u:55u;
+            if(ov_status.mode==VDS && live)hold=40u;
+        }
+        can_start=tv_audio!=TV_PRIME;
+#endif
+        if(can_start && age>=hold) play_on();
+    }
     if (tx_rx_busy() || !rx_running()) return;
     if (used && cap_ap < 0) (void)caps_ok();                    /* asked in receive once apath is in use (before a transmission needs it) */
     sync0c();
@@ -249,6 +461,20 @@ int apath_rec(int on)
     sync0c();
     return cap_ap && P.cap_rec;
 }
+#if BI_OWNER_BENCH
+int ov_apath(void)
+{
+    /* A boot-time meter reply may precede the first audio capability reply.
+       Retry at a bounded rate, never assume that the microphone exists. */
+    static uint32_t last_retry;
+    uint32_t now=ms_now();
+    if (cap_ap==0 && !tx_rx_busy() && rx_running() && now-last_retry>1500u) {
+        last_retry=now; cap_ap=-1;
+    }
+    return caps_ok()>0;
+}
+void ov_flush(void) { if(tv_audio!=TV_IDLE)tv_audio=TV_PRIME; P.rx_t=P.rx_h; P.rx_sub=0; P.rx_s0=P.rx_s1=0; playback.fade=0; memset(playback.hist,0,sizeof playback.hist); }
+#endif
 int apath_rx_muted(void) { return P.mute; }
 int apath_describe(char *o, int cap)
 {

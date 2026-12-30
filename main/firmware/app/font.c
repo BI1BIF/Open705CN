@@ -3,6 +3,27 @@
 #include "ui.h"
 /* ---------------------------------------------------------------- anti-aliased fonts (0.8K) */
 #include "ui_fonts.h"
+#ifdef UF_GLYPH_SCRATCH
+static const uint8_t *coverage_bytes(const struct ufglyph *g)
+{
+    static uint8_t pixels[UF_GLYPH_SCRATCH] __attribute__((section(".fastbss")));
+    const uint8_t *p=ink+g->off;
+    if (g->raw) return p;
+    unsigned acc=0,bits=0,i=0,n=(g->w*g->h+1)/2;
+    while (i<n) {
+        while (bits<17) { acc|=(uint32_t)*p++<<bits; bits+=8; }
+        unsigned sym=coverage[acc&511u],len=sym&15;
+        acc>>=len; bits-=len; sym>>=4;
+        if (sym<256) pixels[i++]=(uint8_t)sym;
+        else if (sym==256) { pixels[i++]=(uint8_t)acc; acc>>=8; bits-=8; }
+        else {
+            unsigned rep=3+(sym-257)/2;
+            memset(pixels+i,(sym-257)&1?255:0,rep); i+=rep;
+        }
+    }
+    return pixels;
+}
+#endif
 #define NUF (int)(sizeof ufonts / sizeof ufonts[0])
 static int cx0, cy0, cx1 = LCD_W, cy1 = LCD_H;
 int uf_nfonts(void) { return NUF; }
@@ -51,7 +72,11 @@ int uf_text(int f, int x, int y, uint16_t fg, int32_t bg, const char *s)
     if (bg != UF_BLEND) for (int a = 0; a < 16; a++) lut[a] = mix(fg, (uint16_t)bg, a);
     for (; *s; s++) {
         const struct ufglyph *g = gl(F, *s);
+#ifdef UF_GLYPH_SCRATCH
+        const uint8_t *p = coverage_bytes(g);
+#else
         const uint8_t *p = F->bits + g->off;
+#endif
         int gx = x + g->x, gy = y + g->y;
         for (int j = 0; j < g->h; j++) {
             int yy = gy + j;

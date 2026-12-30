@@ -8,7 +8,7 @@
  * 2. The charge manager, ported from main/diag/m_power.c (owner decision 2026-12-16: port the charge manager). Same state machine
  *    (IDLE / WAIT / PRE / FAST / FULL / TIMEOUT + the chip fault), same guards, and ONLY ICOM's register values (stock 705E 1.40,
  *    main/diag/M_POWER.md, the function / table addresses below) - nothing new is written to the charger:
- *     - it starts by itself once confirm() has returned (boot_confirmed(), as the EEPROM commits and utc.c: no RIIC access before),
+ *     - it starts after boot_services_ready() (the I/O gate, not the dual-system health acknowledgement),
  *       when a supply (DC jack, or USB once the MAX14656 classed it) and a pack are there (profile radio on; charging while off: profile
  *       off, 4.); the console `charger off` stops it (charge inhibited, the charger left alone from then on, no charging while off
  *       either, RAM only), `charger on` again;
@@ -56,7 +56,7 @@
  *    the radio is off - backlight 0 (sub-CPU), touch / LCD / LCD rail off, power LED off, receiver / PWRS / transmitter off (safe_state),
  *    every port-mode pin released as in deep standby EXCEPT the sub-CPU link (SCTXD P5_3, SCTRG P7_11: the TEMP report) and the CHARGE
  *    LED (BATTDS P10_5) - the board's pull-downs drop the LCD, USB hub, SD, WLAN / BT / GPS, audio rails. Only power_poll() runs (its
- *    own loop: the watchdog fed, confirm() for a charge-only start, the hang detector's pass count): the manager on ICOM's OFF profile
+ *    own loop: the watchdog fed, peripheral gate for a charge-only start, the hang detector's pass count): the manager on ICOM's OFF profile
  *    (table 0x202d7cf2 block 2 = the "off" column of main/diag/M_POWER.md 4: DC 960 mA, USB1..4 192 / 448 / 704 / 960 mA, the off time
  *    limits; a charge in progress at the power-off starts again on that profile so its limits are the off ones), every guard and the gate
  *    unchanged - no temperature report = no charge; the CHARGE LED as when on. It ends in deep standby (3.) when: the supply is removed
@@ -600,9 +600,9 @@ void power_poll(void)
 {
     static uint32_t t_pins, t_bat, t_ev;
     uint32_t t = ms_now(), u0 = rt_us_now(), us;
-    int confirmed = boot_confirmed(), bus = 0;
+    int service_on = boot_services_ready(), bus = 0;
     { uint32_t a0 = rt_us_now(), d; sub_step(t); d = rt_us_now() - a0; if (d > pw_sub_us_max) pw_sub_us_max = d; }   /* Vin / Vd / BTSENC / TEMP: every 2 s, in steps (also before confirm, as M1.5) */
-    if (confirmed) {
+    if (service_on) {
         if (!P.sensed || t - t_pins >= 250u) { t_pins = t; sense_pins(); source_update(); }
         if (!P.sensed || t - t_bat >= 1000u) { t_bat = t; sense_battery(); if (!co) lowbat_step(t); }
         /* [diag, own] automatic start once per session: a source and a pack (charging while off starts it itself); `charger off` keeps it off */
@@ -684,7 +684,7 @@ static void inhibit_now(void)                                   /* power-off: IC
 {
     uint8_t id[2];
     if (!P.mgr_on) return;
-    if (!boot_confirmed()) { P.mgr_on = 0; return; }            /* (no RIIC before confirm(): nothing was written to the charger yet) */
+    if (!boot_services_ready()) { P.mgr_on = 0; return; }            /* (no RIIC before confirm(): nothing was written to the charger yet) */
     if (charging()) chg_state(CHG_IDLE, "power off");
     P.chg = CHG_IDLE; P.profile = PROF_OFF; P.stopping = 0;
     if (!chg_rd(0x2E, id, 2) && id[0] == 0x40 && id[1] == 0x78 && !P.chip_fault) {
@@ -764,7 +764,7 @@ static uint32_t co_cyc0, co_t_end, co_t_key;
 static uint8_t co_key;                          /* 0 = the key still down from the power-off (ignored until released), 1 = up, 2 = pressed */
 static int co_possible(void)                    /* power_off(): charge while off, or deep standby at once */
 {
-    if (user_off || !boot_confirmed() || !P.sensed) return 0;
+    if (user_off || !boot_services_ready() || !P.sensed) return 0;
     if (P.bat_type != BAT_PACK || P.chip_fault) return 0;
     if (!P.src && !(P.vbus && !P.usb_done)) return 0;
     if (P.mgr_on && (P.chg == CHG_FULL || P.chg == CHG_TIMEOUT || (P.hold & ~HOLD_TRANSIENT & ~0x0003u))) return 0;
@@ -789,7 +789,7 @@ static void co_restart(void)                    /* POWER pressed: the radio star
 static const char *co_end(void)                 /* why charging while off is over (NULL = go on) */
 {
     static char b[64];
-    if (!boot_confirmed() || !P.sensed || !P.mgr_on || pw_cycles - co_cyc0 < 2u) return 0;       /* (a decision on the off profile first) */
+    if (!boot_services_ready() || !P.sensed || !P.mgr_on || pw_cycles - co_cyc0 < 2u) return 0;       /* (a decision on the off profile first) */
     if (!P.dc && P.vbus && !P.usb_done) return 0;                       /* (the USB source still being classed) */
     if (!P.src) return (P.dc || P.vbus) ? "no usable supply" : "supply removed";
     if (P.bat_type != BAT_PACK) return "no pack";
@@ -806,6 +806,17 @@ static void co_step(void)
     const char *why;
     if (co_key == 0) { if (!k) co_key = 1; }
     else if (co_key == 1) { if (k) { co_key = 2; co_t_key = t; } }
+    else if (boot_path == BOOT_DUAL) {
+        /* Charging owns POWER until reset. Keep short press and full off.
+         * Continue holding through reset to let the Boot menu sample POWER. */
+        uint32_t held = t - co_t_key;
+        if (k && held >= 3000u) co_restart();
+        if (!k) {
+            if (held >= 2000u) co_stop("POWER released after 2 s");
+            if (held >= 30u) co_restart();
+            co_key = 1;
+        }
+    }
     else if (!k) { if (t - co_t_key >= 30u) co_restart(); co_key = 1; }  /* (shorter than 30 ms: a glitch) */
     else if (t - co_t_key >= 2000u) co_stop("POWER held 2 s");
     why = co_end();
@@ -838,7 +849,7 @@ static void charge_off(void)                    /* never returns: deep standby o
     for (;;) {
         rt_passes++;                            /* (the hang detector, tick.c) */
         wdt_feed();
-        boot_confirm_poll(ms_now() - main_loop_t0);     /* (a charge-only start: confirm() after 2 s, as the main loop) */
+        boot_confirm_poll(ms_now() - main_loop_t0);     /* Dual: permit charger service only, no RX confirmation. */
         power_poll();
         co_step();
     }
@@ -851,14 +862,32 @@ void power_off(const char *why)
     power_off_requests++;
     { extern volatile uint8_t wdt_quiet; wdt_quiet = 1; }   /* (v21) no late-feed record (tick.c) */
     c = co_possible();
-    if (c) log_printf("power: off (%s) - charging while off (source %s): display dark; POWER = start, POWER held 2 s = off", why, src_name(P.src));
+    if (c && boot_path == BOOT_DUAL)
+        log_printf("power: off (%s) - charging while off: release at 2..3 s = off, keep held until Boot flashes = menu", why);
+    else if (c) log_printf("power: off (%s) - charging while off (source %s): display dark; POWER = start, POWER held 2 s = off", why, src_name(P.src));
     else log_printf("power: off (%s) - deep standby; wake: %s", why, wake_text(wake_arm()));
+#if BI_OWNER
+    extern void owner_power_page(int run,int network,int memories);
+    int show=hmi_lcd_ok && !streq(why,"low battery");
+    if (show) owner_power_page(-1,-1,-1);
+#endif
     delay_ms(30);                                               /* (the console line out first) */
     /* 20261218v25 (owner: "it should remember its state"): the operating state into the settings store before anything is switched
      * off - a transmission given back first (a commit never runs keyed), then the application's state now (app_state_save: even a
      * tune a moment ago), then every change not yet committed, synchronously (eepcfg_flush: bounded, the watchdog fed) */
     state_flush();
+#if BI_OWNER
+    if (show) owner_power_page(owner_storage_status(0),owner_storage_status(1),owner_storage_status(2));
+    uint32_t shown_at=ms_now();
+#endif
     rx_command(O705_MSG_RX_STOP, 0, 0, &d0);
+#if BI_OWNER
+    /* Minimum visible time includes the ordinary DSP / rail shutdown.
+       Never wait on a card, network, another key press or a dead timer. */
+    for (unsigned i=0;show && i<48 && ms_now()-shown_at<480u;i++) {
+        wdt_feed();delay_ms(10);
+    }
+#endif
     safe_state();
     if (c) charge_off();
     deep_standby();

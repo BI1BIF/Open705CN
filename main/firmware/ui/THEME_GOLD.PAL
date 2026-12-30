@@ -1,0 +1,21 @@
+# Open705CN GOLD - receiver, settings and scope
+bg     #0B0A08
+text   #FFF2DA
+dim    #DBC9A6
+line   #302920
+accent #FFBC3E
+cyan   #FFD860
+key    #261F15
+keyb   #6C5640
+scope  #0B0A08
+wf     #010211
+hz     #FFB827
+barbg  #483E2A
+fill   #321C07
+shade  #054B45
+sel    #553713
+wfhi   #FFD337
+keyon  #16130D
+cur    #43F8E9
+txwarn #FF683C
+txoff  #9D8C76

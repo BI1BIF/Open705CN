@@ -1,5 +1,9 @@
 /* open705 product firmware - auto power-off and backlight timer (20261222v94, owner request 2026-12-22).
  *
+ * Open705CN J140 owner build: AUTO is opt-in. Idle for 30s -> dim to
+ * 12%, then a further 90s -> switch off just the backlight. Either
+ * timer may be disabled. The display and touch sensor stay powered.
+ * Original upstream behaviour for non-owner builds follows.
  * Two stored settings, both OFF by default (nothing changes for anyone who does not choose them), MENU > System > Auto power off and
  * MENU > Display > Backlight timer:
  *   apo      0 (OFF) | 30 | 60 | 90 | 120 minutes - ICOM's own list (SET > Function > Auto Power OFF: the strings 30min / 60min / 90min / 120min
@@ -30,34 +34,119 @@
  * Never while transmitting (above). No beep: the API's BEEP is not implemented in this firmware (o705api.h, h_notimpl). */
 #include "ui.h"
 #include "map.h"
+#if BI_OWNER
+#include "owner_light.h"
+#endif
 
 #define IDLE_DIM_LEVEL   1                  /* the backlight level of a dimmed screen (rad_backlight: 1..100) */
 #define IDLE_WARN_MS     60000u             /* the warning lead */
 #define IDLE_KNOB_EAT_MS 400u               /* a knob turned this long after the wake is part of the wake gesture */
 
-int idle_apo_min, idle_bl_s;                /* the stored settings (menu.c: apo / bltimer) */
+#if BI_OWNER
+int idle_apo_min, idle_bl_s=30;
+#else
+int idle_apo_min, idle_bl_s;
+#endif
 static int ovr_apo_s, ovr_bl_s;             /* console `idle apo|bl <s>`: RAM-only overrides in seconds (bench test), 0 = none */
 uint32_t idle_t_act, idle_t_busy;           /* ms_now() of the last operator activity / of the last moment the radio was busy (TX, beacon) */
 int idle_dimmed, idle_warn;                 /* the screen is dimmed / the power-off warning is showing */
 uint32_t idle_eaten, idle_poweroffs;        /* wake events swallowed / power-off requests sent (tests) */
 static uint32_t t_say, t_knob_eat;
 static uint8_t knob_eat;                    /* a knob turn woke the screen at t_knob_eat (v97: was "t_knob_eat = now | 1", which made now - t = -1 on an even ms: the waking turn tuned) */
+#if BI_OWNER
+static uint32_t eat_keys;                   /* 16 panel and four HM-243 keys */
+#else
 static uint16_t eat_keys;                   /* panel keys whose press woke the screen (their HOLD / RELEASE do nothing) */
+#endif
 static uint8_t eat_touch, touch_dn, started, off_sent;
 
+#if BI_OWNER
+/* Main-loop driver for the built-in BH1620. Keep a minimum in darkness and
+ * cap automatic brightness at the manual setting. These are raw 10-bit
+ * counts, not lux. No ADC conversion when disabled or fully asleep. */
+int idle_bl_dim=12, idle_bl_off_s=90, idle_bl_auto, idle_bl_preview;
+int idle_bl_raw=-1;
+static int normal_level(uint32_t now)
+{
+    static uint32_t sampled;
+    static int smooth=-1, ambient, failures;
+    if (!idle_bl_auto || idle_dimmed==2) {
+        smooth=idle_bl_raw=-1;
+        failures=0;
+    } else if ((smooth<0 && !failures) || now-sampled>=200u) {
+        sampled=now;
+        int raw=api_ambient();
+        if ((unsigned)raw<=1023u) {
+            int first=smooth<0;
+            idle_bl_raw=raw;
+            failures=0;
+            smooth=first ? raw : (smooth*3+raw+2)/4;
+            /* Ignore small ADC fluctuations. Full scale is reached early
+             * to retain daylight readability even before saturation. */
+            int v=smooth>=768 ? 100 : 12+(smooth*88+384)/768;
+            if (first || v>=ambient+2 || v<=ambient-2 || v==100 || v==12) ambient=v;
+        } else {
+            idle_bl_raw=-1;
+            if (failures<3) failures++;
+            if (failures==3) smooth=-1;
+        }
+    }
+    if (idle_bl_preview>=1 && idle_bl_preview<=100) return idle_bl_preview;
+    return smooth>=0 && ambient<rad_bl ? ambient : rad_bl;
+}
+
+/* Ease in and out, 320 ms on the way up and 420 down. A new destination
+ * starts at the last level accepted by the sub link. No sleep and no
+ * write backlog when the application is occupied by a long draw. */
+static void light_poll(uint32_t now)
+{
+    static int from=60, target=60;
+    static uint32_t start, sent;
+    int next=normal_level(now);
+    if (idle_dimmed==2) next=0;
+    else if (idle_dimmed && idle_bl_dim>0 && idle_bl_dim<next) next=idle_bl_dim;
+    if (next!=target) {
+        /* Moving farther in the same direction keeps the ramp in flight.
+         * Restarting on every slider sample could postpone all progress. */
+        if (!((target>from && next>target && now-start<320u) ||
+              (target<from && next<target && now-start<420u))) {
+            from=idle_bl_level;
+            start=now;
+        }
+        target=next;
+    }
+    if (idle_bl_level==target || now-sent<16u) return;
+    unsigned length=target>from ? 320u : 420u, elapsed=now-start;
+    if (elapsed<length) {
+        int x=(int)(elapsed*1024u/length);
+        int w=(x*x*(3072-2*x)+524288)>>20;
+        next=(from*1024+(target-from)*w+512)>>10;
+    }
+    if (next!=idle_bl_level) {
+        struct o705_set_u8 v={(uint8_t)next,{0,0,0}};
+        /* A full ring is transient. Retry the newest level next pass. */
+        if (api_cmd(O705_MSG_BACKLIGHT,&v,sizeof v)) sent=now;
+    }
+}
+static int asleep(void) { return idle_dimmed || !idle_bl_level; }
+#else
+#define asleep() (idle_dimmed)
 static void bl_cmd(int level)
 {
     struct o705_set_u8 v = { (uint8_t)level, { 0, 0, 0 } };
     app_cmd(O705_MSG_BACKLIGHT, &v, sizeof v, 0);
 }
+#endif
 static void wake(void)
 {
     if (!idle_dimmed) return;
     idle_dimmed = 0;
+#if !BI_OWNER
     bl_cmd(rad_bl);
     log_printf("idle: backlight back to %d %%", rad_bl);
+#endif
 }
-void idle_bl_lit(void) { idle_dimmed = 0; }  /* rad_backlight() just sent a lit level: nothing dimmed any more */
+void idle_bl_lit(void) { idle_dimmed = 0; }
 static int starts(const char *s, const char *p) { while (*p) if (*s++ != *p++) return 0; return 1; }
 static void cancel_warn(void)
 {
@@ -82,18 +171,24 @@ int idle_key(const struct o705_key *k)      /* 1 = the event woke a dimmed scree
 {
     int ptt = k->code == O705_KEY_MICPTT || k->code == O705_KEY_BTPTT || k->code == O705_KEY_SEND;
     int panel = k->code >= O705_KEY_PANEL && k->code < O705_KEY_PANEL + 16u;
-    uint16_t m = panel ? (uint16_t)(1u << (k->code - O705_KEY_PANEL)) : 0;
+    uint32_t m = panel ? 1u << (k->code - O705_KEY_PANEL) : 0;
+#if BI_OWNER
+    /* UP / DN send a stream of HOLDs while down. Keep that entire
+     * gesture out of the tuner if the first edge was a wake-up. */
+    if (k->code>=O705_KEY_MICUP && k->code<=O705_KEY_MICB)
+        m=1u << (16u+k->code-O705_KEY_MICUP);
+#endif
     int swallow = 0;
     if (!started) return 0;
-    if (panel && (eat_keys & m)) {          /* the rest of a press that woke the screen */
-        if (k->action == O705_KEY_RELEASE) eat_keys &= (uint16_t)~m;
+    if (eat_keys & m) {          /* the rest of a press that woke the screen */
+        if (k->action == O705_KEY_RELEASE) eat_keys &= ~m;
         idle_eaten++; note();
         return 1;
     }
-    if (idle_dimmed) {
+    if (asleep()) {
         if (!ptt && !(k->code == O705_KEY_POWER && k->action == O705_KEY_HOLD)) {
             swallow = 1; idle_eaten++;
-            if (panel && k->action != O705_KEY_RELEASE) eat_keys |= m;
+            if (k->action != O705_KEY_RELEASE) eat_keys |= m;
         }
         wake();
     }
@@ -106,7 +201,7 @@ int idle_touch(const struct o705_touch *e)  /* 1 = swallow */
     if (e->down) {
         if (!touch_dn) {                    /* the first sample of a touch */
             touch_dn = 1;
-            if (idle_dimmed) { eat_touch = 1; wake(); }
+            if (asleep()) { eat_touch = 1; wake(); }
         }
         note();
         if (eat_touch) { idle_eaten++; return 1; }
@@ -122,7 +217,7 @@ int idle_knob(const struct o705_knob *k)    /* 1 = swallow */
     uint32_t now = ms_now();
     (void)k;
     if (!started) return 0;
-    if (idle_dimmed) { t_knob_eat = now; knob_eat = 1; wake(); }
+    if (asleep()) { t_knob_eat = now; knob_eat = 1; wake(); }
     note();
     if (knob_eat && now - t_knob_eat < IDLE_KNOB_EAT_MS) { idle_eaten++; return 1; }
     knob_eat = 0;
@@ -145,11 +240,20 @@ void idle_poll(uint32_t now)                /* app_poll, once the home screen is
         idle_t_act = idle_t_busy = now;
         wake(); cancel_warn();
     } else if (busy_now()) idle_t_busy = now;
+#if BI_OWNER
+    if (!bl || idle_warn) wake();
+    else if (now-idle_t_act>=bl) {
+        uint32_t dark_ms=(uint32_t)idle_bl_off_s*1000u;
+        idle_dimmed=dark_ms && now-idle_t_act-bl>=dark_ms ? 2 : 1;
+    }
+    light_poll(now);
+#else
     if (!bl) wake();                        /* the timer switched off while dimmed (console `idle off`) */
     else if (!idle_dimmed && !idle_warn && now - idle_t_act >= bl) {
         idle_dimmed = 1; bl_cmd(IDLE_DIM_LEVEL);
         log_printf("idle: backlight dimmed after %u s without operator activity", bl / 1000u);
     }
+#endif
     if (!lim) { cancel_warn(); return; }
     base = (int32_t)(idle_t_busy - idle_t_act) > 0 ? idle_t_busy : idle_t_act;
     idle = now - base;
@@ -157,6 +261,7 @@ void idle_poll(uint32_t now)                /* app_poll, once the home screen is
         off_sent = 1; idle_poweroffs++;
         if (ovr_apo_s) log_printf("idle: auto power off after %d s without operator activity (console override)", ovr_apo_s);
         else log_printf("idle: auto power off after %d min without operator activity", idle_apo_min);
+        owner_before_power();
         rad_say("Auto power off");
         app_cmd(O705_MSG_POWER_OFF, 0, 0, 0);
         return;

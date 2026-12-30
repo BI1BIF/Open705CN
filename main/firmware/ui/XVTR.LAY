@@ -2,7 +2,7 @@
 # 20261218v30 (owner 2026-12-18): a profile = the radio IF + the transverter RF it stands for (no RF range); LO derived; TX delay 0 / 10..500 ms;
 # the power limit caps TX while the profile is the active band (0 = TX inhibited, the default).
 # 20261219 (UI consistency, docs/UI_CONSISTENCY.md): header + rule, rows of 24 px from y 28 (name dim at x 8, value at x 160 to 472;
-# an editable value is a field: rounded, line ring), the key row y 226..270
+# an editable value is a field: rounded, line ring), the key row y 238..269
 screen XVTR
 label  title  8   0  200 22 text="MENU > XVTR >" fg=accent tap=back
 label  prof   208 0  264 22 bind=xvtr.n fg=dim align=r font=small
@@ -23,9 +23,9 @@ label  l7     8   172 150 22 text=Transmit fg=dim
 label  v7     160 172 312 22 bind=xvtr.tx fg=accent
 label  l8     8   196 150 22 text="Power limit" fg=dim
 label  v8     160 196 312 22 bind=xvtr.pwr bd=line tap=xvtr.edit:5
-key    k1     8   226 72 44 text=BACK tap=back
-key    k2     86  226 72 44 text="< PROF" tap=xvtr.prev
-key    k3     164 226 72 44 text="PROF >" tap=xvtr.next
-key    k4     242 226 72 44 text=COPY tap=na
-key    k5     320 226 73 44 text="CAL LO" tap=na
-key    k6     399 226 73 44 text=SAVE tap=cfg.save
+key    k1     9   238 72 32 text=BACK tap=back
+key    k2     87  238 72 32 text="< PROF" tap=xvtr.prev
+key    k3     165 238 72 32 text="PROF >" tap=xvtr.next
+key    k4     243 238 72 32 text=COPY tap=na
+key    k5     321 238 72 32 text="CAL LO" tap=na
+key    k6     399 238 72 32 text=SAVE tap=cfg.save

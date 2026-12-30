@@ -12,6 +12,8 @@
 static const uint32_t sr_tab[4] = { 33000u, 66000u, 125000u, 250000u };
 static const char *const fec_name[6] = { "1/2", "2/3", "3/4", "5/6", "7/8", "AUTO" };
 static int sr_i = 2, fec_i = 5, info_on;
+int owner_tv_profile(void) { return sr_i+4*fec_i+24*info_on; }
+void owner_tv_select(int v) { sr_i=v%4; fec_i=v/4%6; info_on=v/24; }
 int datv_running;                           /* (tests) */
 uint32_t datv_pic_drawn, datv_start_status; /* (tests) */
 static struct o705_datv D;

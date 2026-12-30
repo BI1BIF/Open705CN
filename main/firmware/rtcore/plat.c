@@ -59,7 +59,7 @@ int wdt_running(void) { return wdt_on; }
 extern volatile uint32_t tick_ms;
 extern volatile uint8_t rt_prof_cur;
 extern char __image_end[];
-int boot_confirmed(void);
+int boot_services_ready(void);
 static uint32_t wf_tick, wf_cnt;
 static uint8_t wf_armed;
 static void __attribute__((noinline)) wdt_starved(uint32_t ra)
@@ -89,7 +89,7 @@ void wdt_feed(void)
 {
     if (!wdt_on || wdt_held) return;
     wdt_fed_tick = tick_ms;
-    if (boot_confirmed()) {
+    if (boot_services_ready()) {
         uint32_t now = REG32(0xFCFEC404u), t = tick_ms;
         if (t != wf_tick || !wf_armed) { wf_tick = t; if (!wf_armed || (int32_t)(now - wf_cnt) > 0) wf_cnt = now; wf_armed = 1; }
         else if ((int32_t)(now - wf_cnt) >= (int32_t)(3000u * 32000u)) { wdt_starved((uint32_t)__builtin_return_address(0)); return; }

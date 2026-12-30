@@ -1,0 +1,21 @@
+# Open705CN BLUE - receiver, settings and scope
+bg     #030B16
+text   #F7FAFF
+dim    #B8CFE9
+line   #142B48
+accent #73C9FF
+cyan   #9EE2FF
+key    #132339
+keyb   #415B7B
+scope  #030B16
+wf     #010524
+hz     #F4F9FF
+barbg  #344A61
+fill   #042968
+shade  #124465
+sel    #174264
+wfhi   #FFB43C
+keyon  #071528
+cur    #FFD45C
+txwarn #FF7140
+txoff  #8397A3

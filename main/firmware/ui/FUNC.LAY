@@ -1,7 +1,7 @@
 # v24: the FUNCTION key - one-tap functions (tap a tile, or MULTI turn = select + MULTI push = run); FUNCTION again / EXIT / BACK = back
 # 20261216v05 (owner: in FUNCTION the tile labels should be bigger): the tiles font=big = the name big, the state in the label font
 # 20261218 (UI consistency, docs/UI_CONSISTENCY.md): header + rule, the tiles on the 5-column grid (x 8 / 102 / 196 / 290 / 384, 88 wide,
-# rows y 28 / 128, 94 high), a function that is on marked as in use (shade, accent ring and name), the key row y 226..270
+# rows y 28 / 128, 94 high), a function that is on marked as in use (shade, accent ring and name), the key row y 238..269
 screen FUNC
 label  title  8   0  464 22 text="FUNCTION   (tap here: back)" fg=accent tap=back
 sep    s1     0   22 480 1
@@ -15,6 +15,8 @@ tile   f6    102 128 88 94 bind=fn.tile:6 tap=fn.go:6 font=big
 tile   f7    196 128 88 94 bind=fn.tile:7 tap=fn.go:7 font=big
 tile   f8    290 128 88 94 bind=fn.tile:8 tap=fn.go:8 font=big
 tile   f9    384 128 88 94 bind=fn.tile:9 tap=fn.go:9 font=big
-key    k1     8   226 150 44 text=BACK tap=back
-key    k2     164 226 150 44 text=QUICK tap=quick
-key    k4     320 226 152 44 text=SCOPE tap=scope
+key    k1     8   238 88 32 text=QUICK tap=fn.go:10
+key    k2     102 238 88 32 text=MSGS tap=fn.go:11
+key    p1     196 238 88 32 text=1 tap=fn.page:0
+key    p2     290 238 88 32 text=2 tap=fn.page:1
+key    k4     384 238 88 32 text=BACK tap=back

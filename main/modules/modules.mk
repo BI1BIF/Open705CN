@@ -8,6 +8,9 @@
 MODDIR   ?= ../modules
 MOD_LIST := $(strip $(shell cat $(MODDIR)/MODULES))
 # every module: no PIC, ABS32 words only (literal pools, not MOVW / MOVT), no unwind tables, no common symbols
+ifeq ($(BI_OWNER_BENCH),1)
+MOD_LIST += ownvoice atvrx
+endif
 MOD_COMMON := -mword-relocations -fno-common -fno-unwind-tables -fno-asynchronous-unwind-tables -fno-exceptions -I$(MODDIR)/include
 MOD_LDARCH := -mcpu=cortex-a9 -marm -mfpu=neon-vfpv3 -mfloat-abi=softfp
 $(foreach m,$(MOD_LIST),$(eval include $(MODDIR)/$(m)/module.mk))
@@ -23,7 +26,7 @@ MOD_$(1)_OBJS := $(foreach s,$(MOD_$(1)_SRCS) $(call mod_rt,$(1)),$(call mod_obj
 $(foreach s,$(MOD_$(1)_SRCS) $(call mod_rt,$(1)),$(eval $(call MOD_OBJ_RULE,$(1),$(s))))
 $(B)/mod/$(1)/mod.elf: $$(MOD_$(1)_OBJS) $(MODDIR)/mod.ld
 	@echo LD $$@; $(CROSS)gcc $(MOD_LDARCH) -nostdlib -Wl,-q -Wl,--gc-sections -Wl,-T,$(MODDIR)/mod.ld -Wl,-Map,$(B)/mod/$(1)/mod.map -o $$@ \
-	  -Wl,--start-group $$(MOD_$(1)_OBJS) -Wl,--end-group -lgcc
+	  -Wl,--start-group $$(MOD_$(1)_OBJS) $$(MOD_$(1)_LIBS) -Wl,--end-group -lgcc
 $(B)/mod/$(1).MOD: $(B)/mod/$(1)/mod.elf ../../tools/mkmod.py
 	@python3 ../../tools/mkmod.py module $$< $$@
 endef

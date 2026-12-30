@@ -19,10 +19,18 @@ extern const uint8_t img_fpga[], img_fpga_end[], img_dsp[], img_dsp_end[];
 /* the only images this firmware loads */
 #if TX_BUILD                                 /* M2: the transmit pair (receives as OWN18 + 24D) */
 const struct img_allow fw_allow_fpga[] = { { 0x9565D86Du, 396896u, "open705 FPGA OWN22AT" } };   /* 20261219v07: OWN22AT = OWN20WT (RDS + wide IQ) + the DV-DSP boot buffer (words AD / AE), fpga/STATUS.md; OWN19T de6d816b until 20261218v48; 20261218v33: OWN19T = OWN18T + the RDS baseband on DFR_RXIF in WFM (fpga/rtl/wfm_rx.v); OWN18T 1b367ea5 until v31 */
+#if BI_OWNER_BENCH
+const struct img_allow fw_allow_dsp[]  = { { 0x35F9DA90u, 141668u, "open705 IF-DSP BI27DV" } };
+#else
 const struct img_allow fw_allow_dsp[]  = { { 0x8710A103u, 134992u, "open705 IF-DSP 27E" } };   /* 20261225 (issue 12): 27E = 27C + CESSB (7E 0E; 27C c5641862 until 20261225v49); 20261225 (issue 7): 27C = 27A + the recorder (7E 0C bit 1; 27A 5891b3d8 until 20261224v02); 20261219v12: 27A = 25W + src/apath.inc (7E 0C / 7E 0D, the CPU audio paths; 25W c6861a06 until 20261219v11); 20261219v07: 25W = 25U + src/wide.inc (7E 57 / 7E 58) + the receive tone squelch 7E 0B (25U 1f87abe6 until 20261218v48); 20261218v17: 25U = 25S + the 0x18 codec board variant (straps FLAG11 / FLAG12); 20261218v13: 25S + FM atan2 discriminator, 300 Hz audio high-pass, the noise detector on the old value; 20261217v09: 25S = 25Q + the speaker queue flushed at the start of every frame (the CW side tone rasped: SPORT2 B ran empty ~110 times a second) + FM / DV Bessel channel filters (FM rasped); 25Q (e6370b05) 20261216v07..20261217v03: 25Q = 25O + the BT MOD gain 7E 0A (dsp/CONTRACT.md 7.1); 25O (efa5ecde) 20261216v05..v06 = 25M + the Bluetooth headset audio; 25M until 20261216v04 */
+#endif
 #else
 const struct img_allow fw_allow_fpga[] = { { 0x047E888Du, 370173u, "open705 FPGA OWN18" } };
+#if BI_OWNER && !BI_FLOW_LAB
+const struct img_allow fw_allow_dsp[]  = { { 0xF44EF99Eu, 135340u, "open705 IF-DSP BI27RX" } };
+#else
 const struct img_allow fw_allow_dsp[]  = { { 0xC56BCD3Cu, 104568u, "open705 IF-DSP 24D" } };
+#endif
 #endif
 /* ICOM's images (705E 1.40, IC553), only to recognise and refuse them */
 const struct img_allow fw_icom[] = { { 0x82EB6EA3u, 348812u, "ICOM's FPGA bitstream 3.00" }, { 0x28D03A6Au, 144348u, "ICOM's IF-DSP program 3.06" } };
@@ -39,16 +47,92 @@ static int check(const char *what, const uint8_t *p, uint32_t n, const struct im
     return 1;
 }
 
+#if BI_OWNER_BENCH
+/* Independent slices, bounded output, no heap or new module. Keep watchdog
+ * service and both allow-list checks before the first hardware load. */
+int32_t inflate_dec(uint8_t *,uint32_t,const uint8_t *,uint32_t,uint32_t *);
+static int owner_image(uint8_t *dst,unsigned want,const uint8_t *p,unsigned left)
+{
+    while (want) {
+        unsigned n=want>8192u?8192u:want;
+        if (left<2) return 0;
+        unsigned z=p[0]+(p[1]<<8);
+        left-=2; p+=2;
+        uint32_t used=0;
+        poll();
+        if (!z || z>left || z>8256u || inflate_dec(dst,n,p,z,&used)!=(int32_t)n || used!=z)
+            return 0;
+        dst+=n; want-=n; left-=z; p+=z;
+    }
+    poll();
+    return left==0;
+}
+#endif
+#include "mod.h"
+static const uint8_t *tv_pair;
+int images_tv(int on)
+{
+    if (!on) {
+        if (tv_pair) mod_put("ATVRX");
+        else {extern void mod_cancel_tv(void);mod_cancel_tv();}
+        tv_pair=0;
+        return 1;
+    }
+    if (!tv_pair) {
+        int st;
+        /* Entered after TX and IQ ownership have been checked. A cancelled
+           voice load otherwise occupies 636 KiB for the two-second claim
+           window. Never release a held module or somebody else's reference. */
+        extern void mod_cancel_unclaimed_voice(void);
+        mod_cancel_unclaimed_voice();
+        /* A previously playing decoder still owns its reference until the
+           next ov_poll/mod_poll. Keep the ATV request pending, never steal it. */
+        if (mod_state("OWNVOICE") >= MOD_READY) return 0;
+        tv_pair=mod_get("ATVRX",&st);
+        if (!tv_pair) return st==MOD_PENDING?0:-1;
+    }
+    return 1;
+}
+static int tv_load(char *why,int cap)
+{
+    static const struct img_allow fp={0xF2AFB903u,395242u,"ATV44"};
+    static const struct img_allow sp={0xA1855D2Bu,136624u,"ATV IF"};
+    _Static_assert(MB_FPGA_MAX>=395242 && MB_DSP_MAX>=136624,"ATV image store");
+    if(mod_state("ATVRX")!=MOD_READY){snprintf_(why,cap,"ATVRX offline");return 0;}
+    memcpy(mb_fpga_buf(),tv_pair,fp.len);
+    memset(mb_dsp_buf(),0xff,MB_DSP_MAX+8u);
+    memcpy(mb_dsp_buf(),tv_pair+((fp.len+3u)&~3u),sp.len);
+    if(!check("ATV FPGA",mb_fpga_buf(),fp.len,&fp,&img_fpga_crc_seen,why,cap) ||
+       !check("ATV DSP",mb_dsp_buf(),sp.len,&sp,&img_dsp_crc_seen,why,cap))return 0;
+    mb_fpga_set(fp.len,fp.crc);
+    mb_dsp_set(sp.len,sp.crc);
+    return 1;
+}
 int images_load(char *why, int cap)
 {
     uint32_t nf = (uint32_t)(img_fpga_end - img_fpga), nd = (uint32_t)(img_dsp_end - img_dsp), c;
     mb_fpga_set(0, 0); mb_dsp_set(0, 0);
+    img_fpga_crc_seen=img_dsp_crc_seen=0;
+    if (tv_pair) return tv_load(why,cap);
+#if BI_OWNER_BENCH
+    uint32_t fz=nf,dz=nd;
+    nf=396896; nd=141668;
+    _Static_assert(MB_FPGA_MAX>=396896 && MB_DSP_MAX>=141668,"image store");
+    memset(mb_dsp_buf(),0xff,MB_DSP_MAX+8u);
+    if (!owner_image(mb_fpga_buf(),nf,img_fpga,fz) ||
+        !owner_image(mb_dsp_buf(),nd,img_dsp,dz)) {
+        snprintf_(why,cap,"built-in radio images: invalid block"); return 0;
+    }
+    if (!check("FPGA image",mb_fpga_buf(),nf,fw_allow_fpga,&img_fpga_crc_seen,why,cap)) return 0;
+    if (!check("IF-DSP image",mb_dsp_buf(),nd,fw_allow_dsp,&img_dsp_crc_seen,why,cap)) return 0;
+#else
     if (!check("FPGA image", img_fpga, nf, fw_allow_fpga, &img_fpga_crc_seen, why, cap)) return 0;
     if (!check("IF-DSP image", img_dsp, nd, fw_allow_dsp, &img_dsp_crc_seen, why, cap)) return 0;
     if (nf > MB_FPGA_MAX || nd > MB_DSP_MAX) { snprintf_(why, cap, "image larger than the driver's store"); return 0; }
     memcpy(mb_fpga_buf(), img_fpga, nf);
     memset(mb_dsp_buf(), 0xFF, MB_DSP_MAX + 8u);
     memcpy(mb_dsp_buf(), img_dsp, nd);
+#endif
     nd = (nd + 3u) & ~3u;                                    /* whole words (24B: 110348 already is) */
     if ((c = img_crc(mb_fpga_buf(), nf, poll)) != img_fpga_crc_seen) { snprintf_(why, cap, "FPGA image copy: crc32 %08x", c); return 0; }
     if ((c = img_crc(mb_dsp_buf(), nd, poll)) != img_dsp_crc_seen) { snprintf_(why, cap, "IF-DSP image copy: crc32 %08x", c); return 0; }

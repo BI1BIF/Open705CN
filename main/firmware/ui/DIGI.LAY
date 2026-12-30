@@ -5,19 +5,19 @@
 # (owner 2026-12-18) the MODE key shows the decoder in use and opens the decoder picker (DGMODE.LAY), as MODE everywhere;
 # held in Q65 = the period / submode picker (DGSUB.LAY: 15A-C, 30A-D, 60A-E).
 # 20261218 (UI consistency, docs/UI_CONSISTENCY.md): the header row from x 8 to 472 (11 px; the decoder in the accent as the title,
-# the UTC dim), rule at y 22, the decode list, the message line 11 px accent, the waterfall strip y 167..222, the key row y 226..270
+# the UTC dim), rule at y 22, the decode list, the message line 11 px accent, the waterfall strip y 167..222, the key row y 238..269
 screen DIGI
-label  dgm    8   0  56 22 bind=dg.mode fg=accent on=dg.mode tap=dg.mode:1 hold=dg.mode:2 font=small
-label  frq    66  0  120 22 bind=dg.freq tap=dg.band hold=dg.band:-1 font=small
-label  inf    188 0  166 22 bind=dg.info on=dg.info fg=dim font=small
-label  utc    356 0  116 22 bind=dg.utc fg=dim align=r tap=dg.time font=small
+label  dgm    8   0  136 22 bind=dg.mode fg=accent on=dg.mode tap=dg.mode:1 hold=dg.mode:2 font=small
+label  frq    146 0  130 22 bind=dg.freq tap=dg.band hold=dg.band:-1 font=small
+label  inf    278 0  84 22 bind=dg.info on=dg.info fg=dim font=small
+label  utc    364 0  108 22 bind=dg.utc fg=dim align=r tap=dg.time font=small
 sep    s1     0   22 480 1
 deco   list   0   23 480 126 rows=9
-label  msg    8   149 464 16 bind=msg fg=accent font=small
+label  msg    8   149 464 17 bind=msg fg=accent font=small
 sep    s2     0   166 480 1
 wfall  wf     0   167 480 55
-key    k1     8   226 88 44 text=BACK tap=back
-key    k2     102 226 88 44 text= bind=dg.mode tap=dg.mode hold=dg.mode:3
-key    k3     196 226 88 44 text=BAND tap=dg.band hold=dg.band:-1
-key    k4     290 226 88 44 text=CLR tap=dg.clr
-key    k5     384 226 88 44 text=TIME tap=dg.time
+key    k1     8   238 88 32 text=BACK tap=back
+key    k2     102 238 88 32 text= bind=dg.mode tap=dg.mode hold=dg.mode:3
+key    k3     196 238 88 32 text=BAND tap=dg.band hold=dg.band:-1
+key    k4     290 238 88 32 text=CLR tap=dg.clr
+key    k5     384 238 88 32 text=TIME tap=dg.time

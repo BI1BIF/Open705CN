@@ -3,11 +3,9 @@
 # north up; colour = the system, filled = used in the fix; tap = select), snr = the SNR bars with the systems' legend. SYS = one system,
 # USED = used satellites only, GNSS = the receiver's systems (GPS + QZSS / + GLONASS / + SBAS, stored as gpssys).
 screen GPS
-label  ttl    8   0   40  22 text=GPS fg=accent font=small tap=gnss:0
-label  st     50  0   250 22 bind=gnss:0 fg=dim font=small
-label  utc    300 0   82  22 bind=utc fg=dim font=small align=r
-label  batt   384 0   88  22 bind=batt fg=dim align=r font=small
-sep    s1     0   22  480 1
+label  top    0   0   480 24 bind=utc
+label  ttl    0   0    48 24 tap=gnss:0
+sep    s1     0   24  480 1
 sky    sky    8   26  196 196 tap=gnss:9
 label  g1     212 26  260 17 bind=gnss:1 font=small
 label  g2     212 43  260 17 bind=gnss:2 font=small
@@ -18,7 +16,7 @@ label  g6     212 111 260 17 bind=gnss:6 fg=dim font=small
 label  g7     212 128 260 17 bind=gnss:7 fg=dim font=small
 label  g8     212 145 260 17 bind=gnss:12 fg=dim font=small
 snr    snr    212 164 260 58
-key    k1     8   226 111 44 text=BACK tap=gnss:0
-key    k2     125 226 111 44 text= bind=gnss:8 tap=gnss:1
-key    k3     242 226 111 44 text= bind=gnss:10 tap=gnss:2
-key    k4     359 226 113 44 text= bind=gnss:11 tap=gnss:3
+key    k1     9   238 111 32 text=BACK tap=gnss:0
+key    k2     126 238 111 32 text= bind=gnss:8 tap=gnss:1
+key    k3     243 238 111 32 text= bind=gnss:10 tap=gnss:2
+key    k4     360 238 111 32 text= bind=gnss:11 tap=gnss:3
