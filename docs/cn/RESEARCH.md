@@ -60,4 +60,4 @@ python3 tools/pack_ink.py /tmp/cn-font.inc > /tmp/bi_ink.h
 ```
 
 - APRS 保留 D-PRS 资源编号、叠字和绘制逻辑。未随源码分发电台图像或[逐项授权不同的补充图案](https://github.com/hessu/aprs-symbols/blob/f2286a9cd43eb6ba4501250b4c39fff111e3796c/COPYRIGHT.md)，缺图时走通用站点逻辑。
-- 截图对应多个实验阶段。`meter`、`bands`、`filters` 来自 .48，`mountains`、`function` 来自 .49，其余来自 .53。仅用于说明布局和研究进度。
+- 截图对应多个实验阶段。`meter`、`bands`、`filters` 来自 .48，`nebula`、`function` 来自 .49，其余来自 .53。星云底图为生成的示例素材，台架从模拟 TF 卡加载，频谱曲线由固件绘制。

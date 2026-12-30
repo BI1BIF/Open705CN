@@ -3,9 +3,9 @@
 **IC-705 中英文实验固件 · 源码与接收研究**  
 [研究笔记与离线测试](docs/cn/RESEARCH.md) · [界面源码](main/firmware/app/) · [ATV 研究](research/atv/) · [上游 SQ6EMM/open705](https://github.com/sq6emm/open705)
 
-| 中文主屏 · 山景背景与频谱 | English · 暖光指针表 |
+| 中文主屏 · 星云与频谱 | English · 暖光指针表 |
 | :---: | :---: |
-| ![中文主屏与暗色山景](docs/cn/screens/mountains.png) | ![English home screen with an analogue meter](docs/cn/screens/meter.png) |
+| ![中文主屏，紫蓝星云底图与青绿色频谱](docs/cn/screens/nebula.png) | ![English home screen with an analogue meter](docs/cn/screens/meter.png) |
 
 Open705CN 由 **BI1BIF** 基于 **SQ6EMM** 的开源项目开发。我们在 IC-705 的 480 × 272 屏幕上重新安排频率、仪表和操作入口，同时研究数字语音、频谱刷新、模拟电视图声同收与双系统启动。
 
