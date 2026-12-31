@@ -1,0 +1,15 @@
+Open705CN · J140 beta v1.11.54 · SOURCE 17b8b934d252
+日版双系统升级实验 / Japanese dual-system UPGRADE ONLY
+
+仅对应左侧 Icom 1.40、右侧 Open705CN .52 或 .53 的日版双系统布局。
+原厂 705J140.dat 是构建输入。单系统、未知布局、非日版、早期改版、同号 .54 请勿使用。
+仅供离线研究。未做本机射频及写入验证，不保证收发指标。请先阅读仓库 docs/cn/INSTALL.md。
+备份电台设置和原卡。将以下文件按原路径放在原卡，勿覆盖其他文件。
+IC-705/705J140B1-11-54.dat
+OPEN705/BIRESC.BIN
+若已有 BIRESC.BIN 且哈希相同则保留。若不同，请暂停并核对引导版本。
+只从左侧 Icom 1.40 的 SET → SD Card → Firmware Update 操作，保持供电和原卡。
+无 OTA 包或签名私钥，不会自动刷写。保留实验性发射功能，勿开启 USB 自动发射授权。
+Experimental build. Not for factory-only radios. Back up settings and card.
+Use only the left Icom updater on the specified dual-slot layout. Read docs/cn/INSTALL.md.
+Verify SHA256.txt. Do not replace an unmatched recovery worker. RF performance unverified.

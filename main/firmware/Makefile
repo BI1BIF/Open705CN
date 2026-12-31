@@ -137,7 +137,9 @@ ifeq ($(BI_LAN_OWNER),1)
 FLOW_FLAGS += -DBI_LAN_OWNER=1
 endif
 endif
+ifneq ($(BI_OWNER_BENCH),1)
 $(B)/imgdata.o: images/BI27RX.LDR
+endif
 endif
 ifeq ($(BI_CHANNEL_BETA),1)
 FLOW_FLAGS += -DBI_CHANNEL_BETA=1
@@ -214,9 +216,16 @@ clean:
 	rm -rf $(B)
 .PHONY: all boundary clean
 # the built-in images (main/firmware/images/images.S): every file must match its MANIFEST line (bytes, CRC-32, md5) or the build stops
+ifeq ($(TX_BUILD):$(BI_OWNER_BENCH),1:1)
+imgcheck:
+	cd ../.. && sha256sum --check tools/j140/components.sha256
+BUILTINS := images/OWN22AT.RBF images/BI27DV.LDR images/O705DV13.BIN
+else
 imgcheck:
 	@python3 images/imgcheck.py
-$(B)/imgdata.o: images/images.S images/OWN18.RBF images/O705RX24D.LDR images/OWN22AT.RBF images/O705RX27E.LDR images/O705DV13.BIN
+BUILTINS := images/OWN18.RBF images/O705RX24D.LDR images/OWN22AT.RBF images/O705RX27E.LDR images/O705DV13.BIN
+endif
+$(B)/imgdata.o: images/images.S $(BUILTINS)
 	@mkdir -p $(B)
 	@echo AS $<; $(CROSS)gcc $(CFLAGS) -c $< -o $@
 .PHONY: imgcheck

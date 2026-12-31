@@ -48,3 +48,7 @@ docs/INSTRUKCJA_*.md
 .env
 .env.*
 main/firmware/app/bi_font.inc
+
+# Local CN builds and user inputs
+/dist/
+*.[dD][aA][tT]

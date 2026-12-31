@@ -1,0 +1,2 @@
+#define WORKER_ENTRY 0x2020121cu
+#define WORKER_BYTES 30188u
