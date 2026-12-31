@@ -47,7 +47,7 @@ def run(*cmd, **kwargs):
 def compile_sources(tmp, resources, main):
     # A committed snapshot avoids stale generated headers/objects and excludes
     # user data, the firmware input, and the Git credentials from Docker.
-    archive = subprocess.check_output(['git','archive','HEAD','main','dsp','tools','research/boot'],cwd=ROOT)
+    archive = subprocess.check_output(['git','archive','HEAD','main','dsp','tools','sub','fpga','dsp-dv','research/boot'],cwd=ROOT)
     with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
         for item in tar:
             pkg.check(not (item.name.startswith('/') or '..' in Path(item.name).parts)
@@ -80,7 +80,7 @@ def build():
     main = pkg.factory(stock)
     dest = args.out / (pkg.TITLE+'.zip')
     pkg.check(not dest.exists(), f'Output exists: {dest}. Use a new --out directory.')
-    run('git','diff','--quiet','HEAD','--','main','tools','dsp','research/boot',cwd=ROOT)
+    run('git','diff','--quiet','HEAD','--','main','tools','dsp','sub','fpga','dsp-dv','research/boot',cwd=ROOT)
     get_inputs(args.cache,args.offline)
     if not args.offline:
         # Empty context - only this Dockerfile goes to the engine.
