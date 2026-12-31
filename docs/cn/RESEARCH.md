@@ -2,7 +2,7 @@
 
 [返回首页](../../README.md) · [基线提交](https://github.com/sq6emm/open705/commit/30599e056d0e8dd3b6aeb00895af7cebaf924d87)
 
-本次源码快照对应日版 J140 beta v1.11.54。公开部分可按[编译指南](BUILD.md)生成 ARM 静态库。本文把**可以只用本仓库复跑的检查**和**配套实验机工程的历史测量**分开记录。没有用这些数字给实机灵敏度、功率、帧率或延时定标。
+本次源码快照对应日版 J140 beta v1.11.54。公开部分可按[编译指南](BUILD.md)生成双系统升级 ZIP 或单独的 ARM 静态库。本文把**可以只用本仓库复跑的检查**和**配套实验机工程的历史测量**分开记录。没有用这些数字给实机灵敏度、功率、帧率或延时定标。
 
 ## .54 变更记录
 
@@ -67,14 +67,14 @@ PAL 色副载波约 4.434 MHz。+4.5 MHz 伴音与之很近，实验中曾出现
 
 ## 公开源码与实验机的差别
 
-- `research/atv` 是专用接收路径的 RTL、工程参数与模拟入口。`research/boot` 收录配套引导和恢复程序的研究代码，未配齐生成头、硬件配对表或卡上恢复镜像。上游的 `main/bootloader` 和 `fpga` 不可替代这些配套文件。
-- 公共分支不提供整机 DAT、已打包的模块、专用 FPGA 位流、DSP 加载镜像、签名密钥、私有台架输入或真机录音。上游历史及其构建文档仅供比较。请勿把上游构建脚本当成 CN 安装流程。
-- 字库使用[字符清单](../../tools/cn-glyphs.txt)和本地授权字体生成。需要 Pillow、覆盖中文的字形文件和支持所列私用区码位的 [Material Design Icons](https://pictogrammers.com/library/mdi/) 字体。替换字体后必须复查基线、宽度和内存占用。以下只演示字形编码与校验。
+- [日版构建](BUILD.md)包含主控、模块及引导配套源码，并校验固定的 FPGA 与 DSP 输入。引导按 `research/boot` 覆盖层编译，不可直接用上游的一体化刷机脚本替代。
+- 不提供 Icom 原厂文件、成品整机 DAT、OTA 签名私钥、私有台架输入或真机录音。历史私测回放与本次公开构建验证分别记录。
+- 公开构建内置[开放字体点阵](../../tools/j140/assets/)和[生成程序](../../tools/j140/atlas.py)。若单独研究[字符清单](../../tools/cn-glyphs.txt)，需要 Pillow、覆盖中文的字形文件和支持所列私用区码位的 [Material Design Icons](https://pictogrammers.com/library/mdi/) 字体。替换字体后必须复查基线、宽度和内存占用。以下只演示字形编码与校验。
 
 ```sh
 python3 tools/cn_font.py "$CJK_FONT" "$ICON_FONT" > /tmp/cn-font.inc
 python3 tools/pack_ink.py /tmp/cn-font.inc > /tmp/bi_ink.h
 ```
 
-- APRS 保留 D-PRS 资源编号、叠字和绘制逻辑。未随源码分发电台图像或[逐项授权不同的补充图案](https://github.com/hessu/aprs-symbols/blob/f2286a9cd43eb6ba4501250b4c39fff111e3796c/COPYRIGHT.md)，缺图时走通用站点逻辑。
+- APRS 保留 D-PRS 资源编号、叠字和绘制逻辑。未随源码分发电台图像或[逐项授权不同的补充图案](https://github.com/hessu/aprs-symbols/blob/f2286a9cd43eb6ba4501250b4c39fff111e3796c/COPYRIGHT.md)，构建时从固定的公开版本读取补充图案，核对摘要后在本地生成。
 - 截图来自 480 × 272 固件台架。波段和滤波器为 .48。星云 FM、引导、主题、菜单、APRS、地图、语音和 ATV 等为 .54 的回放。图像不代表实测收发性能。地图数据来自 [© OpenStreetMap contributors](https://www.openstreetmap.org/copyright)，遵循 ODbL，仓库没有附带地图数据库。

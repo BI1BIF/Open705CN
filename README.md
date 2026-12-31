@@ -9,9 +9,21 @@
 Open705CN 由 **BI1BIF** 基于 **SQ6EMM** 的 [open705](https://github.com/sq6emm/open705) 开发。我们为 IC-705 的 **480 × 272** 屏幕重排了主屏、触控菜单和实体键入口，加入中英文切换、仪表组合、星云底图、APRS 小地图、模拟电视图声同收和双系统引导。
 
 > [!WARNING]
-> **当前只公开源码与研究资料。** Releases 暂无固件，本仓库不提供首装 DAT 或 OTA。实验固件不保证收发性能，包括灵敏度、频率准确度、输出功率、杂散、频谱纯度和保护动作。使用前请阅读[风险说明](#风险说明)。
+> **Releases 不提供成品固件。** 本地可构建日版双系统升级包。单系统机器请勿使用。实验固件不保证收发性能，包括灵敏度、频率准确度、输出功率、杂散、频谱纯度和保护动作。使用前请阅读[风险说明](#风险说明)。
 
 Experimental bilingual firmware research for the Icom IC-705. **Source only. No flashable release or warranty of RX/TX performance.** The gallery shows native firmware renders with simulated inputs.
+
+## 自行构建日版升级包
+
+准备原厂日版 `705J140.dat`、Git、Python 3.10+ 和本地 Docker。在 Linux 或 WSL2 中克隆本仓库的 `cn` 分支后运行以下命令。
+
+```sh
+python3 tools/j140/build.py "/path/to/705J140.dat"
+```
+
+输出在 `dist/`，内含 DAT、恢复程序、可选星云底图和校验表。仅适用于**左侧 Icom 1.40、右侧 Open705CN .52 或 .53** 的既有日版双系统。原厂文件只是构建输入。请先看[完整步骤和校验值](docs/cn/BUILD.md)及[安装限制](docs/cn/INSTALL.md)。
+
+Local J140 dual-boot upgrade build only. Supply the original Japanese 1.40 DAT locally. Do not use on a stock-only radio.
 
 ## 选颜色，也选仪表
 
@@ -76,7 +88,7 @@ Experimental bilingual firmware research for the Icom IC-705. **Source only. No 
 ## 源码与复现
 
 - 默认分支 `cn` 起于 [open705 v0.12](https://github.com/sq6emm/open705/tree/30599e056d0e8dd3b6aeb00895af7cebaf924d87)。本次对应 **J140 beta v1.11.54**，已[选择性移植 v0.13–v0.18 的改动](docs/cn/RESEARCH.md)。`main` 保留上游代码，两套安装流程不可混用。
-- [Linux / WSL 编译教程](docs/cn/BUILD.md)提供 ARM 静态库构建和测试命令。公开代码尚缺整机所需的配套镜像、资源和签名材料。
+- [Linux / WSL 编译教程](docs/cn/BUILD.md)包含完整升级包的本地构建、离线复现及独立 ARM 静态库测试。
 - 图集来自 .48 至 .54 的原生固件台架，点击可查看 480 × 272 原图。信号、报文和彩条含模拟输入，不能据此推断实机性能。
 - [反馈问题](https://github.com/BI1BIF/Open705CN/issues)时请写明提交、地区、模式和复现步骤，遮挡位置、设备序列号和网络凭据。
 
