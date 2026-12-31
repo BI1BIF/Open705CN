@@ -263,6 +263,9 @@ struct o705_time       { uint32_t unix_s; uint16_t ms; uint8_t source; uint8_t r
 struct o705_setting    { char kv[O705_SETTING_MAX]; } __attribute__((packed));
 struct o705_path       { char path[64]; } __attribute__((packed));
 struct o705_sub_update { uint32_t confirm_token; } __attribute__((packed));
+/* CN: rsv on a rejected local MICPTT down only. Zero retains normal handling. */
+#define O705_MIC_CAL 1u
+#define O705_MIC_BIAS 2u
 struct o705_key        { uint16_t code; uint8_t action; uint8_t rsv; } __attribute__((packed));
 struct o705_knob       { uint8_t id; uint8_t rsv; int16_t delta; } __attribute__((packed));
 struct o705_touch      { uint16_t x, y; uint8_t down; uint8_t rsv[3]; } __attribute__((packed));    /* screen pixels; down 1 = pressed or
@@ -311,6 +314,8 @@ struct o705_tx_state   { uint8_t state; uint8_t reason; uint8_t ban; uint8_t fla
                                      * frequency, docs/PMR.md - licence-free PMR446 is for type-approved handhelds only), the power capped at 5 % */
 #define O705_TXF_PAPROT  0x08u      /* 20261221: the power is below the operator's setting to protect the PA (4 m cap 60..68 MHz, or the drain current
                                      * guard: Id > 2.6 A for 200 ms reduced the power) - set while ON only */
+#define O705_TXF_NOBIAS  0x10u      /* 20261228 (GitHub issue 16): keyed with PA bias FIDV / DIDV 0 / 0 (ICOM's ROM default: the radio's
+                                     * calibration gives none for this group) - no RF output; set while ON only, never a refusal */
 /* 0.9: split / RIT / dTX / XFC (rtcore/vfo.c, docs/API.md 19). The RIT and dTX share ONE shift (as stock), -9999..+9999 Hz. */
 struct o705_vfo_op     { uint8_t op; uint8_t v; uint8_t rsv[2]; int32_t val; } __attribute__((packed));
 enum o705_vfo_opcode {

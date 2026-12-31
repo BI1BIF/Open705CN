@@ -23,6 +23,8 @@ Tests:
   play      a 12 kHz 1 kHz WAV in \\OPEN705\\REC: `play` -> the receiver muted (7E 0D 00 03), DCR_PLAY L the tone x 2 at 48 kS/s, the
             end restores the mute (7E 0D 00 00 / the wire stops), recstat "idle: done"; a stereo / 8-bit file and a missing one refused;
             a key-up stops the playback
+  txplay    (20261227) `tx play <name>`: the WAV into the IF-DSP microphone mix for one key (DCR_PLAY R, word 58 byte 1 0x80, source 7E 02 00,
+            CESSB 7E 0E 01 dd still sent), the key ends with the file; refusals (TX off, AM, bad / missing file, keyed); next key byte 1 = 0
   ui        QUICK > Record starts it (the RT-core's recstat REC), the home indicator row (vfo.ind) shows "REC 0:00:0x"; MENU > Audio >
             Recorder > Recordings lists the file, a tap plays it ("PLAYING - tap: stop", indicator "PLAY ..."), Stop playback ends it;
             Record TX / Split files go to the RT-core (rectx / recsplit stored)
@@ -353,6 +355,58 @@ def t_play():
     st = stat(s)
     ok("idle: stopped: transmitting" in st, "a key-up stops it: %r" % st, bad)
     print("INFO fw-rec/play: %s" % json.dumps(res))
+    return bad
+
+
+@test
+def t_txplay():
+    """20261227 (owner: CESSB measured with a recording instead of the microphone): console `tx play <name>` - a mono 16-bit WAV from
+    \\OPEN705\\REC into the IF-DSP's MICROPHONE MIX (DCR_PLAY R x word 58 byte 1 / 128 x the mic gain, tx.inc tx_recalc GP): the source
+    stays 7E 02 00 (the mic chain: limiter, SSB low pass, CESSB - 7E 0E 01 dd still sent), word 58 byte 1 = 0x80 for this key only, DCR_PLAY
+    L = 0 and R = the samples at 48 kS/s; the key ends with the file (eos); refused with TX disabled, outside USB / LSB, for a bad / missing
+    file and while transmitting; the next ordinary key has word 58 byte 1 = 0 again"""
+    import test_fw_console as C
+    tone = [int(8000 * math.sin(2 * math.pi * 1000 * k / 12000.0)) for k in range(24000)]          # 2 s
+    files = {"OPEN705/REC/V.WAV": wav(smp=tone), "OPEN705/REC/ST.WAV": wav(ch=2, smp=tone[:2000])}
+    s, p = session(card=tb.rig.SDCard(testlib.mk_sd(files, size_mb=64))); bad = []; res = {}
+    C.connect(s)
+    p.call(F.SET_FREQ, F.freq(14200000)); p.call(F.SET_MODE, F.mode(F.MODE["USB"], 2)); s.run_for(0.3)
+    r = C.cmd(s, "tx play V.WAV"); ok("refused" in r and "TX enable" in r, "TX disabled: %r" % r[-200:], bad)
+    T.enable(p); s.run_for(0.2)
+    C.cmd(s, "tx mode usb"); s.run_for(0.3)
+    for nm, want in (("ST.WAV", "not a mono"), ("NONE.WAV", "no such file"), ("", "usage")):
+        r = C.cmd(s, ("tx play " + nm).strip()); ok(want in r, "tx play %s: %r" % (nm, r[-200:]), bad)
+    C.cmd(s, "tx mode am"); s.run_for(0.3)
+    r = C.cmd(s, "tx play V.WAV"); ok("refused" in r and "usb / lsb" in r, "AM: %r" % r[-200:], bad)
+    ok(not T.sctxs(s), "not keyed after the refusals", bad)
+    C.cmd(s, "tx mode usb"); s.run_for(0.3); C.cmd(s, "tx cessb on")
+    m = len(s.wlog); k0 = len(s.board.audio.tx_words); t0 = s.m.t()
+    r = C.cmd(s, "tx play V.WAV"); res["play"] = r[-240:]
+    ok("tx: ON" in r and "V.WAV" in r and "microphone mix" in r, "tx play V.WAV: %r" % r[-300:], bad)
+    ok(T.sctxs(s), "keyed", bad)
+    s.run_for(0.5)
+    r = C.cmd(s, "tx play V.WAV"); ok("refused" in r, "a second tx play while keyed: %r" % r[-200:], bad)
+    s.m.run(until=lambda: not T.sctxs(s), chunk=20000, max_seconds=600); res["keyed_s"] = round(s.m.t() - t0, 2); s.run_for(0.5)
+    ok(1.9 <= res["keyed_s"] <= 3.5, "the key ends with the file (eos): %.2f s" % res["keyed_s"], bad)
+    ws = [w for _, w in s.wlog[m:]]
+    w58 = [w for w in ws if w >> 24 == 0x58]
+    ok(0x7E020000 in ws and 0x7E020100 not in ws and 0x7E020200 not in ws, "the source stays the mic mix: %s" % A.hx([w for w in ws if w >> 16 == 0x7E02]), bad)
+    ok(0x7E0E0106 in ws, "CESSB on for this key (7E 0E 01 06): %s" % A.hx([w for w in ws if w >> 16 == 0x7E0E]), bad)
+    ok(w58 and (w58[0] >> 8) & 0xFF == 0x80, "word 58 byte 1 = 0x80 (DCR_PLAY R into the mic mix x the mic gain): %s" % A.hx(w58), bad)
+    fr = s.board.audio.tx_words[k0:]
+    R_ = [A.s16(rr) for k, l, rr in fr]; L_ = [A.s16(l) for k, l, rr in fr]
+    nz = [i for i, v in enumerate(R_) if v]; x = R_[nz[0]:nz[-1] + 1] if nz else []
+    pk = max([abs(v) for v in x] or [0]); zc = A.crossings(x)
+    res.update(frames=len(x), peak=pk, zc=zc, lmax=max([abs(v) for v in L_] or [0]))
+    ok(1.9 * 48000 <= len(x) <= 2.1 * 48000 and 7800 <= pk <= 8200 and abs(zc - len(x) / 48.0) <= 4 and res["lmax"] == 0,
+       "DCR_PLAY R = the file x 1 (L = 0): %s" % res, bad)
+    st = stat(s); ok("idle" in st, "recstat after: %r" % st, bad)
+    m = len(s.wlog)
+    C.cmd(s, "tx key 1"); s.m.run(until=lambda: not T.sctxs(s), chunk=20000, max_seconds=600); s.run_for(0.3)
+    ws = [w for _, w in s.wlog[m:]]
+    ok(not [w for w in ws if w >> 24 == 0x58 and (w >> 8) & 0xFF], "the next ordinary key: word 58 byte 1 = 0: %s" % A.hx([w for w in ws if w >> 24 == 0x58]), bad)
+    C.cmd(s, "tx cessb off")
+    print("INFO fw-rec/txplay: %s" % json.dumps(res))
     return bad
 
 

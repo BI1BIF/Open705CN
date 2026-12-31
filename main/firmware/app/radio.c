@@ -795,8 +795,12 @@ int rad_mic_slot(const char *v)
 int rad_tx_bw = 2400;                       /* v20: SSB TX audio upper edge (owner decision 2026-12-14: 2.1 - 2.4 kHz), MENU > TX bandwidth, stored as "ssbbw" */
 void rad_tx_ssbbw(int hz) { rad_tx_bw = hz == 2100 ? 2100 : 2400; setting_put("txbw=%d", rad_tx_bw); }
 /* 20261225 (issue 12): MENU > Receiver > CESSB / CESSB level (IF-DSP 27E 7E 0E: Controlled Envelope SSB, voice USB / LSB only), stored as "cessb" /
- * "cessblvl"; the RT-core's RAM settings txcessb / txcessbl. Off by default, can be switched on; level 1..12 dB, default 6 */
-int rad_cessb, rad_cessb_lvl = 6;
+ * "cessblvl"; the RT-core's RAM settings txcessb / txcessbl. On by default since 20261227 (radio measurements: +2.5 dB mean power at 6 dB, no added splatter), can be switched off; level 1..12 dB, default 6 */
+int rad_cessb = 1, rad_cessb_lvl = 6;   /* (20261227: on by default) */
+/* 20261228 (GitHub issue 16): MENU > Meters > Po bench correction, stored as "pocorr"; the RT-core's RAM setting txpocorr. Off by default: the
+ * correction table was measured on one radio (the owner's) and over-reads on others (KC3PZD: 2 m 7.2 W shown, 3.24 W measured) */
+int rad_pocorr;
+void rad_tx_pocorr(int on) { rad_pocorr = on != 0; setting_put("txpocorr=%d", rad_pocorr); }
 void rad_tx_cessb(int on, int lvl)
 {
     rad_cessb = on != 0; rad_cessb_lvl = lvl < 1 ? 1 : lvl > 12 ? 12 : lvl;
@@ -830,7 +834,7 @@ static void tx_meters_end(void)
 void radio_tx_event(const struct o705_tx_state *s)
 {
     int prev = rad_tx_st, prev_flags = rad_tx_flags;
-    rad_tx_st = s->state; rad_tx_reason = s->reason; rad_tx_en = !s->ban && tx_capable(); rad_tx_flags = s->flags;
+    rad_tx_st = s->state; rad_tx_reason = s->reason; rad_tx_en = !s->ban && tx_capable(); rad_tx_flags = s->flags & ~O705_TXF_NOBIAS;
     if (s->state == 2 && prev != 2 && !s->reason && previous_ptt_notice) {
         rad_msg[0]=0;
         previous_ptt_notice=0;
@@ -845,6 +849,8 @@ void radio_tx_event(const struct o705_tx_state *s)
         if (!TX.ptt_req) { rad_tx_src = 0; rad_tx_tune = 0; }    /* (keyed by the paddle: CW break-in) */
         if (s->flags & O705_TXF_OUTBAND) rad_say("%s", rad_tx_warn_text());       /* v19: warned, transmitting anyway */
         else if (s->flags & O705_TXF_NOLPF) rad_say("TX <1.8 MHz: no LPF, 2nd harm. about -9 dBc");
+        else if ((s->flags & O705_TXF_NOBIAS) && (!rad_msg[0] || ms_now() - rad_msg_t > 5000u)) rad_say(bi_zh?"无偏置  无功率":"No PA bias / no RF");   /* 20261228 (issue 16): only when no other message is shown */
+        if (s->flags & O705_TXF_NOBIAS) log_printf("radio: TX ON - no PA bias (no RF output)");
         log_printf("radio: TX ON%s%s", s->flags & O705_TXF_OUTBAND ? " - " : "", rad_tx_warn_text());
     }
     if (s->state != 2 && prev == 2) {

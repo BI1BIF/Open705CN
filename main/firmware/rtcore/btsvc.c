@@ -35,7 +35,7 @@ enum { S_OFF, S_WAIT, S_POWER, S_INIT, S_READY, S_DOWN, S_BACKOFF };
 static const char *const st_name[] = { "OFF", "WAIT", "POWER", "INIT", "READY", "DOWN", "BACKOFF" };
 
 static struct {
-    uint8_t st, inited, link, user_off, user_on, step, op_sent, op_reply, want_disc, need_list, named, apply, rename, pol, reread, op_hs;
+    uint8_t st, inited, link, user_off, user_on, step, op_sent, op_reply, want_disc, disc_sent, need_list, named, apply, rename, pol, reread, op_hs;
     uint32_t t, t_op, t_confirm, backoff_ms, disc_until;
     int tries;
     const char *why;
@@ -125,7 +125,7 @@ static void init_step(void)
         r = op(0x01, &on, 1, 0x01);                                                 /* radio on */
         if (r == 1) { rp = bti_reply(&n); if (n && rp[0]) { backoff("radio enable 01 01 refused"); return; } bti_radio_set(1); }
         break;
-    case 6: r = op(0x28, &off, 1, 0x28); break;                                     /* pairing reception off */
+    case 6: r = op(0x28, &off, 1, 0x28); if (r == 1) bti_disc_set(0); break;       /* pairing reception off (20261224: the answer's byte is not the state - the radio's module answers 28 01 here) */
     default:
         V.tries = 0; V.why = 0;
         log_printf("bt: ready: module '%s', name '%s', address %s, paired %d, radio on, pairing reception off; session policy %s",
@@ -344,6 +344,11 @@ static void hs_step(void)                   /* READY, no request awaited: the he
         return;
     }
 }
+static void pair_window(int on)             /* 20261224: the pairing window - console `bt discoverable [on|off]` and MENU > Bluetooth > Pairing */
+{
+    if (on) { V.want_disc = 1; V.disc_until = (ms_now() + DISC_WINDOW_MS) | 1u; log_printf("bt: pairing window opened (%u s)", DISC_WINDOW_MS / 1000u); }
+    else { V.want_disc = 0; V.disc_until = 0; }
+}
 int btsvc_hs_action(const char *kv)         /* SETTINGS_PUT of an action key (btcfg_check said 2) */
 {
     const char *v = kv; int x = 0;
@@ -351,6 +356,7 @@ int btsvc_hs_action(const char *kv)         /* SETTINGS_PUT of an action key (bt
     if (*v) v++;
     for (const char *q = v; *q >= '0' && *q <= '9'; q++) x = x * 10 + (*q - '0');
     if (V.st != S_READY) return O705_ESTATE;
+    if (kv[2] == 'd') { pair_window(x == 1); return O705_OK; }    /* 20261224: btdisc (the application only: an external session may not SETTINGS_PUT) */
     if (kv[4] == 's' && kv[5] == 'c') {                             /* bthsscan */
         if (H.st == H_CONN || H.st == H_CONNECT || H.st == H_PAIR) return O705_EBUSY;
         if (H.st != H_SEARCH) H.want_scan = 1;
@@ -432,14 +438,20 @@ static void ready_poll(void)
         r = op(0, 0, 0, V.op_reply);
         if (r < 0) log_printf("bt: no answer to request %02x", V.op_reply);
         if (r != 0 && V.op_hs) { V.op_hs = 0; hs_op_done(r); }  /* 20261216v05: the headset's 0E */
-        if (r != 0 && V.op_reply == 0x28 && V.want_disc != (uint8_t)bti_discoverable()) {      /* refused / no answer: no retry loop */
-            log_printf("bt: pairing reception stays %s (28 %s)", bti_discoverable() ? "on" : "off", r < 0 ? "not answered" : "refused");
+        if (r == 1 && V.op_reply == 0x28) {        /* 20261224: as stock (0x20014ac0 stores the byte, its state machine only waits for the frame):
+                                                     * the answer completes the request, whatever its byte (the radio's module: 01) */
+            bti_disc_set(V.disc_sent);
+            log_printf("bt: pairing reception %s (28 %02x answered)", V.disc_sent ? "ON - visible for pairing" : "off", V.disc_sent);
+        }
+        if (r < 0 && V.op_reply == 0x28 && V.want_disc != (uint8_t)bti_discoverable()) {      /* no answer: no retry loop */
+            log_printf("bt: pairing reception stays %s (28 not answered)", bti_discoverable() ? "on" : "off");
             V.want_disc = (uint8_t)bti_discoverable(); V.disc_until = 0;
         }
         return;
     }
     if (V.want_disc != (uint8_t)bti_discoverable()) {
         uint8_t b = V.want_disc;
+        V.disc_sent = b;                            /* 20261224 */
         op(0x28, &b, 1, 0x28);
         return;
     }
@@ -628,13 +640,25 @@ int btsvc_console(const char *arg, char *o, int cap)
     }
     if (streq(arg, "discoverable") || streq(arg, "discoverable on")) {
         if (V.st != S_READY) return snprintf_(o, cap, "bt: not ready (state %s): bt on first", st_name[V.st]);
-        V.want_disc = 1; V.disc_until = (ms_now() + DISC_WINDOW_MS) | 1u;
+        pair_window(1);
         return snprintf_(o, cap, "bt: pairing reception on for %u s (a numeric-comparison / passkey pairing is accepted%s)",
                          DISC_WINDOW_MS / 1000u, bt_cfg.has_pin ? ", a PIN pairing gets the PIN of MENU > Bluetooth" : "; a PIN pairing is refused: no PIN set in MENU > Bluetooth");
     }
     if (streq(arg, "discoverable off")) {
-        V.want_disc = 0; V.disc_until = 0;
+        pair_window(0);
         return snprintf_(o, cap, "bt: pairing reception off");
     }
-    return snprintf_(o, cap, "bt: usage: bt status | bt on | bt off | bt discoverable [on|off]   (RAM only)");
+    if (streq(arg, "mon on") || streq(arg, "mon off")) { bti_mon(arg[5] == 'n'); return snprintf_(o, cap, "bt: frame trace %s (into the log)", arg[5] == 'n' ? "on" : "off"); }   /* 20261224 */
+    if (arg[0] == 'r' && arg[1] == 'a' && arg[2] == 'w' && arg[3] == ' ') {          /* 20261224: `bt raw 28 01` - one module request, the answer in the trace */
+        uint8_t p[40]; int n = 0; const char *s = arg + 4;
+        if (V.st != S_READY || V.op_sent) return snprintf_(o, cap, "bt: raw: module not ready or a request pending");
+        while (*s && n < (int)sizeof p) { int h, l; if (*s == ' ') { s++; continue; }
+            h = *s >= '0' && *s <= '9' ? *s - '0' : (*s | 32) >= 'a' && (*s | 32) <= 'f' ? (*s | 32) - 'a' + 10 : -1; s++;
+            l = *s >= '0' && *s <= '9' ? *s - '0' : (*s | 32) >= 'a' && (*s | 32) <= 'f' ? (*s | 32) - 'a' + 10 : -1;
+            if (*s) s++;
+            if (h < 0 || l < 0) return snprintf_(o, cap, "bt: raw <hex bytes>"); p[n++] = (uint8_t)(h * 16 + l); }
+        bti_mon(1);
+        return snprintf_(o, cap, "bt: raw %s (frame trace on: `log`)", bti_raw(p, n) == 0 ? "sent" : "not sent");
+    }
+    return snprintf_(o, cap, "bt: usage: bt status | bt on | bt off | bt discoverable [on|off] | bt mon on|off | bt raw <hex>   (RAM only)");
 }

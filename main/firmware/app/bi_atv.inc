@@ -507,7 +507,7 @@ void av_draw(unsigned now)
     int mute=(!av.audio && !av.mix) || av.scan || av.silent || atv.status!=ATV_LOCK ||
              (av.mix && !atv.mix_ready);
     if(mute!=rad_muted)rad_set_mute(mute);
-    int fresh=av.mix && !av.menu && atv.status==ATV_LOCK && av.shown!=atv.pictures;
+    int fresh=!av.audio && !av.menu && atv.status==ATV_LOCK && av.shown!=atv.pictures;
     if(!rad_view_can || (!av.dirty && !fresh && now-av.last<80))return;
     av.last=now;
     int live=(atv.status==ATV_SEARCH||atv.status==ATV_LOCK),locked=atv.status==ATV_LOCK;

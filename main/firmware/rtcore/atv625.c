@@ -35,18 +35,18 @@ static void video_service(void){
 #define TV_WORK __attribute__((section(".tvscratch"),aligned(32)))
 #endif
 static int line_phase[288] TV_WORK;
-/* One colour-independent 7.168 Msps raster. Incoming groups of
-   112 Y are independently decodable. Sync is tracked at 1.536 Msps
-   only. Never scale this low-rate projection into the picture. */
-#define GROUPS 1278
-#define TRACK (24*GROUPS)
-#define STORED (36*GROUPS)
+/* 19 slots (228 Y bytes) encode eight 112-sample groups. Retain
+ * the vertical trigger and the active picture, skip 66 blanking groups. */
+#define GROUPS 151
+#define TRACK (1274*24)
+#define STORED (228*GROUPS)
+#define CUT (76*228)
 static uint8_t front_y[STORED] TV_WORK;
-static uint8_t next_lo[STORED/2] TV_WORK;
-static uint8_t next_hi[STORED/2] __attribute__((section(".tvbuf"),aligned(32)));
-static uint8_t chroma[GROUPS*6] __attribute__((section(".tvbuf"),aligned(32)));
+static uint8_t next_lo[CUT] TV_WORK;
+static uint8_t next_hi[STORED-CUT] __attribute__((section(".tvbuf"),aligned(32)));
+static uint8_t chroma[1278*6] __attribute__((section(".tvbuf"),aligned(32)));
 static inline uint8_t *incoming(unsigned g){
-    return g<GROUPS/2?next_lo+36*g:next_hi+36*(g-GROUPS/2);
+    return g<76?next_lo+228*g:next_hi+228*(g-76);
 }
 static inline int value8(int x){
 #if defined(__ARM_FEATURE_DSP)
@@ -55,22 +55,49 @@ static inline int value8(int x){
     return x<0?0:x>255?255:x;
 #endif
 }
-static __attribute__((optimize("O3"))) void expand112(const uint8_t *src,uint8_t *dst)
+/* Four restart segments of 236, 236, 236 and 188 samples.
+   The first 2-bit slot is a pad; the literal is the first sample. */
+/* Prefix deltas for four ADPCM decisions. Only sum the packed deltas
+   when all intermediate values stay in range. A clipped group takes
+   the exact scalar path so even a clipped sample affects its successor. */
+struct quartet { uint32_t packed; uint8_t lo,hi,state,pad; };
+static struct quartet codebook[4][256] TV_WORK;
+static int quartet_ready;
+static __attribute__((optimize("O3"))) void expand896(const uint8_t *src,uint8_t *dst)
 {
-    static const int8_t a[32]={-19,-19,-19,-19,-19,-5,-5,-5,-5,-5,-1,-1,-1,-1,-1,
-                                 1,1,1,1,1,5,5,5,5,5,19,19,19,19,19,0,0};
-    static const int8_t b[32]={-19,-4,0,4,19,-19,-4,0,4,19,-19,-4,0,4,19,
-                               -19,-4,0,4,19,-19,-4,0,4,19,-19,-4,0,4,19,0,0};
-    int y=*src++;*dst++=y;
-    for(int n=0;n<7;n++,src+=5){
-        unsigned w=src[0]|(src[1]<<8)|(src[2]<<16),v=src[3]|(src[4]<<8);
-        for(int k=0;k<8;k++){
-            if(k==4)w|=v<<4;
-            unsigned i=w&31;w>>=5;
-            if(n==6 && k==7){*dst=value8(y+(int)(i^16)-16);return;}
-            y=value8(y+a[i]);*dst++=y;
-            y=value8(y+b[i]);*dst++=y;
+    static const int8_t delta[16]={-8,-2,2,8,-12,-3,3,12,-20,-5,5,20,-28,-7,7,28};
+    static const uint8_t step[16]={4,0,0,4,8,0,0,8,12,4,4,12,12,8,8,12};
+    if(!quartet_ready){
+        for(int i=0;i<4;i++)for(unsigned b=0;b<256;b++){
+            int st=i*4,d=0,lo=0,hi=255;
+            unsigned packed=0;
+            for(int k=0;k<4;k++){
+                unsigned code=st|((b>>(k*2))&3);
+                d+=delta[code];st=step[code];
+                if(-d>lo)lo=-d;
+                if(255-d<hi)hi=255-d;
+                packed+=(unsigned)d<<(8*k);
+            }
+            codebook[i][b]=(struct quartet){packed,lo,hi,st,0};
         }
+        quartet_ready=1;
+    }
+    for(int part=0;part<4;part++){
+        unsigned left=part==3?47:59,s=4;
+        int y=*src++;*dst++=y;
+        unsigned b=*src++>>2;
+#define SAMPLE() do{ unsigned q=s|(b&3); s=step[q]; y=value8(y+delta[q]); *dst++=(uint8_t)y; b>>=2; }while(0)
+        SAMPLE();SAMPLE();SAMPLE();
+        while(--left){
+            b=*src++;
+            const struct quartet *e=&codebook[s>>2][b];
+            if(y>=e->lo && y<=e->hi){
+                uint32_t lanes=e->packed+(unsigned)y*0x01010101u;
+                __builtin_memcpy(__builtin_assume_aligned(dst,4),&lanes,4);
+                dst+=4;y=lanes>>24;s=e->state;
+            }else{SAMPLE();SAMPLE();SAMPLE();SAMPLE();}
+        }
+#undef SAMPLE
     }
 }
 static int display_start,display_step,display_unit,display_black;
@@ -187,7 +214,7 @@ static void finish_detail(void)
     unsigned reciprocal=atv.ntsc?(line==36571?58722u:58662u):174763u;
     for(int i=0;i<length;i++){
         int k=((unsigned)ph*reciprocal)>>24;
-        profile[k]+=tv.a[i];count[k]++;
+        if(i<192 || i>=1776){profile[k]+=tv.a[i];count[k]++;}
         if(i<164)sum+=tv.a[i];
         ph+=unit;if(ph>=line)ph-=line;
     }
@@ -229,8 +256,8 @@ static void finish_detail(void)
     fprintf(stderr,"floor %d\n",noise_floor);
 #endif
     display_start=row;display_step=line;display_black=black;display_unit=unit;
-    memcpy(front_y,next_lo,STORED/2);
-    memcpy(front_y+STORED/2,next_hi,STORED/2);
+    memcpy(front_y,next_lo,CUT);
+    memcpy(front_y+CUT,next_hi,STORED-CUT);
     atv.rgb=0;
     if(atv.color && !atv.ntsc){
         pal_decode(row,line,black);
@@ -248,51 +275,63 @@ static void finish_detail(void)
 static __attribute__((optimize("O2"))) void packet(const uint8_t *b)
 {
     unsigned tag=b[12];
+    unsigned extra=atv.color && ((tv.pos%19)%2 || tv.pos%19==18);
     if(tag==254){
+        extra=0;
         if(tv.pos){if(atv.mix)atvmix_reset();atv.status=ATV_SEARCH;atv.rgb=0;tv.raw_len=0;}
         tv.pos=0;tv.waiting=0;
     }
-    else if(!tv.pos || tag!=(unsigned)(tv.pos&127)){
+    else if(!tv.pos || tag==255 || (!extra && tag!=(unsigned)(tv.pos&127))){
         if(tv.pos || (atv.status==ATV_LOCK && ++tv.waiting>1440u)){
             tv.pos=0;atv.status=ATV_SEARCH;atv.rgb=0;tv.raw_len=0;
             if(atv.mix)atvmix_reset();
         }
         return;
     }
-    unsigned n=tv.pos,g=n/3;
+    unsigned n=tv.pos,g=n/19,lane=n%19;
     uint8_t *p=incoming(g);
-    memcpy(p+(n%3)*12,b,12);
-    if(atv.color)memcpy(chroma+2*n,b+13,2);
-    if(++tv.pos%3)return;
-    uint8_t t[112];
-    expand112(p,t);
-    for(int j=0;j<24;j++){
-        int i=(j*14+1)/3;
-        tv.a[g*24+j]=(t[i]+t[i+1]+t[i+2]+t[i+3]+2)/4;
+    memcpy(p+lane*12,b,12);
+    unsigned line=g==0?0:g*8+66;
+    if(atv.color){
+        uint8_t *iq=chroma+line*6+lane*5/2;
+        if(extra)*iq++=tag==0x88?254:tag==0x89?255:tag;
+        iq[0]=b[13];iq[1]=b[14];
     }
-    tv.raw_len=(g+1)*24;
+    tv.pos++;
+    if(lane!=18)return;
+    uint8_t t[896] __attribute__((aligned(4)));
+    expand896(p,t);
+    for(int j=0;j<192;j++){
+        int i=(j*14+1)/3;
+        tv.a[line*24+j]=(t[i]+t[i+1]+t[i+2]+t[i+3]+2)/4;
+    }
+    tv.raw_len=(line+8)*24;
     if(g==GROUPS-1){tv.pos=0;finish_detail();}
 }
 /* No cross-field filtering. A small lookup table reduces the influence
    of a neighbour smoothly to zero at a discontinuity. */
 static int8_t influence[511] TV_WORK;
 static int8_t correction[1021] TV_WORK;
-static void weights(void)
+static int weights(void)
 {
-    int cutoff=noise_floor>=19?noise_floor*3+12:noise_floor*2+16;
+    int n=noise_floor;
+    int cutoff=n<16?n*2+16:n*4-16;
     if(cutoff<36)cutoff=36;
     if(cutoff>108)cutoff=108;
-    /* Suppress small uncorrelated differences; boost only resolved
-       contours. No permanent gain on noise in a dark flat area. */
+    /* Small-signal noise suppression only. No contour boost. */
     for(int d=0;d<=510;d++){
-        int k=d<18?-(d+2)/4:d<42?(d-30)/3:d<76?(d+4)/8:10;
+        int k=d<18?-(d+2)/4:d<30?(d-30)/3:0;
         correction[510+d]=k;correction[510-d]=-k;
     }
     for(int d=0;d<256;d++){
         int w=d<cutoff?d:d<cutoff+24?(d*(cutoff+24-d)+12)/24:0;
         influence[255+d]=w;influence[255-d]=-w;
     }
+    return cutoff;
 }
+#ifdef __ARM_NEON
+#include "atv_pixels.inc"
+#endif
 /* 40 U/V pairs per row. Interpolate the three colour contributions
    with a running slope, avoiding a full matrix multiply at each pixel. */
 static __attribute__((optimize("O2"))) void tint(uint16_t *out,const uint8_t *y,const uint8_t *uv)
@@ -306,6 +345,14 @@ static __attribute__((optimize("O2"))) void tint(uint16_t *out,const uint8_t *y,
         int g=(-101*u-149*v)*256+f*dg+32768;
         int bl=520*256*u+f*db+32768;
         dr*=28;dg*=28;db*=28;
+#ifdef __ARM_NEON
+        /* 28/256 pitch gives at least nine pixels per full segment. */
+        if(x<=355){
+            int16x8_t lum=vreinterpretq_s16_u16(vmovl_u8(vld1_u8(y+x)));
+            store8(out+x,component8(r,dr,lum),component8(g,dg,lum),component8(bl,db,lum));
+            x+=8;f+=8*28;r+=8*dr;g+=8*dg;bl+=8*db;
+        }
+#endif
         for(;f<256 && x<363;f+=28,x++,r+=dr,g+=dg,bl+=db){
             int l=y[x];
             int red=value8(l+(r>>16)),green=value8(l+(g>>16)),blue=value8(l+(bl>>16));
@@ -316,11 +363,13 @@ static __attribute__((optimize("O2"))) void tint(uint16_t *out,const uint8_t *y,
 }
 __attribute__((optimize("O2"))) void atv_detail_draw(uint16_t *fb)
 {
-    uint8_t raw[560],rows[3][363],vertical[367],luma[363];
+    static uint8_t raw[1792] TV_WORK __attribute__((aligned(4)));int loaded=-2;
+    uint8_t rows[3][363],vertical[367],luma[363];
     int scale=(335*256)/(display_black?display_black:1);
-    int noisy=noise_floor>=19;
+    int mix=noise_floor<=16?0:noise_floor>=28?12:noise_floor-16;
     const int8_t *w=influence+255;
-    weights();
+    int cutoff=weights();
+    (void)cutoff;
     for(int line=0;line<=272;line++){
         uint8_t *next=rows[(line+2)%3];
         if(!(line&15))ATV_PROGRESS();
@@ -328,16 +377,24 @@ __attribute__((optimize("O2"))) void atv_detail_draw(uint16_t *fb)
             int j=line*(atv.ntsc?240:288)/272;
             int pos=display_start+j*display_step+line_phase[j];
             int start=(int)(((int64_t)pos*14*256)/(3*display_unit));
-            int first=(start>>8)/112;
-            int x0=start-first*112*256+(atv.ntsc?360:576);
+            start-=66*112*256;
+            int first=(start>>8)/896;
+            int x0=start-first*896*256+(atv.ntsc?360:576);
             int pitch=atv.ntsc?266:263;
-            int groups=((x0+362*pitch+256)>>8)/112+1;
-            for(int k=0;k<groups;k++){
-                unsigned idx=first+k;
-                if(idx<GROUPS)expand112(front_y+36*idx,raw+112*k);
-                else memset(raw+112*k,display_black,112);
+            if(first!=loaded){
+                if(first==loaded+1)memcpy(raw,raw+896,896);
+                else if((unsigned)first<GROUPS)expand896(front_y+228*first,raw);
+                else memset(raw,display_black,896);
+                if((unsigned)(first+1)<GROUPS)expand896(front_y+228*(first+1),raw+896);
+                else memset(raw+896,display_black,896);
+                loaded=first;
             }
-            for(int x=0,u=x0;x<363;x++,u+=pitch){
+            int done=0;
+#ifdef __ARM_NEON
+            sample360(next,raw,x0,pitch,display_black,scale);
+            done=360;
+#endif
+            for(int x=done,u=x0+pitch*done;x<363;x++,u+=pitch){
                 int i=u>>8;
                 int b=(display_black-raw[i])*256+(raw[i]-raw[i+1])*(u&255);
                 next[x]=b<0?0:value8((b*scale+32768)>>16);
@@ -348,35 +405,64 @@ __attribute__((optimize("O2"))) void atv_detail_draw(uint16_t *fb)
         const uint8_t *mid=rows[(line+1)%3],*prev=y?rows[line%3]:mid;
         if(line==272)next=rows[(line+1)%3];
         uint8_t *v=vertical+2;
-        for(int x=0;x<363;x++){
+        int vn=1,hn=1;
+#ifdef __ARM_NEON
+        vertical360(v,prev,mid,next,mix,cutoff);
+        vn=361;
+#endif
+        for(int x=0;x<363;x=x?x+1:vn){
             int l=mid[x],a=prev[x],b=next[x],diff=w[a-l]+w[b-l];
             v[x]=l+((diff*3+4)>>3);
-            if(noisy && (unsigned)(a-b+46)<=92u && (unsigned)(2*l-a-b+108)>216u){
+            if(mix && (unsigned)(a-b+46)<=92u && (unsigned)(2*l-a-b+108)>216u){
                 int q=x==0||x==362?l:(mid[x-1]+mid[x+1]+1)>>1;
                 if((unsigned)(2*q-a-b+102)<=204u)v[x]=(a+b+q+l+2)>>2;
             }
         }
+#ifdef __ARM_NEON
+        hn=361;
+#endif
         v[-2]=v[-1]=v[0];v[364]=v[363]=v[362];
-        if(noisy){
-            for(int x=0;x<363;x++){
-                int l=v[x];
+#ifdef __ARM_NEON
+        if(hn==361)horizontal360(luma,prev,v,next,mix,cutoff);
+#endif
+        for(int x=0;x<363;x=x?x+1:hn){
+            int l=v[x],u=l;
+            if(mix<12)u+=correction[510+2*l-v[x-1]-v[x+1]];
+            if(mix){
                 int near=w[v[x-1]-l]+w[v[x+1]-l];
                 int far=w[v[x-2]-l]+w[v[x+2]-l];
-                luma[x]=l+((2*near+far+4)>>3);
+                int q=l+((2*near+far+4)>>3);
+                if(mix==12)u=q;
+                else {int d=(q-u)*mix;u+=(d+(d<0?-6:6))/12;}
             }
-        }else{
-            /* Restore fine low-contrast luma where alias rejection and
-               linear resampling roll off, with bounded edge overshoot. */
-            for(int x=0;x<363;x++){
-                int l=v[x],d=2*l-v[x-1]-v[x+1];
-                luma[x]=value8(l+correction[510+d]);
+            /* Limit a single bright reversal. Preserve bright lines,
+               including diagonal strokes that cross the current row. */
+            if(x && x<362 && u-v[x-1]>28 && u-v[x+1]>28 && u-prev[x]>28 && u-next[x]>28){
+                int up=prev[x-1]>prev[x+1]?prev[x-1]:prev[x+1];
+                int down=next[x-1]>next[x+1]?next[x-1]:next[x+1];
+                if(u-up>22 || u-down>22){
+                    int h=prev[x]>next[x]?prev[x]:next[x];
+                    if(h<v[x-1])h=v[x-1];
+                    if(h<v[x+1])h=v[x+1];
+                    u=h+12+((u-h)>>4);
+                }
             }
+            luma[x]=u;
         }
         uint16_t *out=fb+480*y;
         if(atv.rgb)tint(out,luma,atv.image[y]);
-        else for(int x=0;x<363;x++){
+        else {
+            int x=0;
+#ifdef __ARM_NEON
+            for(;x<360;x+=8){
+                uint8x8_t l=vld1_u8(luma+x);
+                store8(out+x,l,l,l);
+            }
+#endif
+            for(;x<363;x++){
             unsigned l=luma[x];
             out[x]=(uint16_t)(((l&248)<<8)|((l&252)<<3)|(l>>3));
+            }
         }
     }
     ATV_PROGRESS();

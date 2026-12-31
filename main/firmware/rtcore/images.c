@@ -95,9 +95,9 @@ int images_tv(int on)
 }
 static int tv_load(char *why,int cap)
 {
-    static const struct img_allow fp={0xF2AFB903u,395242u,"ATV44"};
+    static const struct img_allow fp={0xEAE5BDD5u,392811u,"ATV44"};
     static const struct img_allow sp={0xA1855D2Bu,136624u,"ATV IF"};
-    _Static_assert(MB_FPGA_MAX>=395242 && MB_DSP_MAX>=136624,"ATV image store");
+    _Static_assert(MB_FPGA_MAX>=392811 && MB_DSP_MAX>=136624,"ATV image store");
     if(mod_state("ATVRX")!=MOD_READY){snprintf_(why,cap,"ATVRX offline");return 0;}
     memcpy(mb_fpga_buf(),tv_pair,fp.len);
     memset(mb_dsp_buf(),0xff,MB_DSP_MAX+8u);

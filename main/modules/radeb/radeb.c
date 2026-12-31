@@ -104,6 +104,7 @@ static union {
     struct { float pcm[FARGAN_FRAME_SIZE]; float feat[NB_FEATURES]; } fm;          /* (the mini-FARGAN's state: FM, in the arena) */
     struct { float feat[RADE_V2_FEATURES_OUT]; int pos, syms, synced; } r2;
     struct { float f[RADE_V2_FRAMES_PER_STEP * RADE_V2_NB_TOTAL_FEATURES]; RADE_COMP out[RADE_V2_NMF]; } t2;
+    struct { RADE_COMP in[RADE_V2_SYM_LEN], out[RADE_V2_SYM_LEN]; } b2;
 } *U;
 /* the V2 items (20261225): the mini-FARGAN's state and blob copy, the V2 receiver / transmitter, the receiver's input signal */
 static void *FM;
@@ -126,9 +127,10 @@ static const char *const NAMES[RADEB_NITEMS] = {
     "RADE V1 acquisition, 1/16 of a 120 ms frame", "RADE V2 decoder, 40 ms latent", "LPCNet analysis, 10 ms frame",
     "RADE V1 encoder, 40 ms", "RADE V1 OFDM modulator, 120 ms frame", "RADE V2 encoder, 40 ms",
     "FARGAN mini (ezDV PR 62, int8), 10 ms frame", "RADE V2 receiver in sync, 20 ms symbol", "RADE V2 receiver searching, 20 ms symbol",
-    "RADE V2 transmitter, 40 ms frame",
+    "RADE V2 transmitter, 40 ms frame", "RADE V2 band-pass, 20 ms symbol",
 };
-static const uint32_t RATE[RADEB_NITEMS] = { 100000, 25000, 8333, 133333, 25000, 100000, 25000, 8333, 25000, 100000, 50000, 50000, 25000 };
+static const uint32_t RATE[RADEB_NITEMS] = { 100000, 25000, 8333, 133333, 25000, 100000, 25000, 8333, 25000, 100000, 50000, 50000, 25000,
+                                              50000 };
 static const char *name(int i) { return i >= 0 && i < RADEB_NITEMS ? NAMES[i] : "?"; }
 static uint32_t rate_milli(int i) { return i >= 0 && i < RADEB_NITEMS ? RATE[i] : 0u; }
 
@@ -179,6 +181,34 @@ static void acq1_step(void)
     acq->nmf = RADE_NMF / 16;                                       /* 1/16 of the timing range (radeb_mod.h) */
     chk += (uint32_t)rade_acq_detect_pilots(acq, rxbuf, &t, &f) + (uint32_t)t;
     acq->nmf = nmf;
+}
+
+/* 20261229 (issue #6): the NEON band-pass (main/rade/port/rade_bpf_neon.c) against rade_c 5f4b682's own C filter, compiled beside it
+ * as rade_bpf_process_c (main/rade/rade.mk): the same filter, the same signal, block sizes from 1 to 300 (odd, under, at and over
+ * RADE_BPF_CHUNK), the C one into a second buffer, the NEON one in place as rade_tx_v2 calls it; every output bit for bit */
+void rade_bpf_process_c(rade_bpf *bpf, RADE_COMP *y, const RADE_COMP *x, int n);
+static int bpf_check(const rade_v2_ofdm *o)
+{
+    static const short BL[] = { 1, 7, 160, 129, 300, 8, 3, 127, 128, 137, 64, 9, 255, 2, 160 };
+    enum { N = 1490 };                                  /* (= the sum of BL) */
+    float w0 = o->w[0], wN = o->w[RADE_V2_NC - 1];
+    rade_bpf *a = take(sizeof *a), *b = take(sizeof *b);
+    RADE_COMP *x = take(sizeof(RADE_COMP) * N), *y = take(sizeof(RADE_COMP) * N);
+    int off = 0;
+    if (!a || !b || !x || !y) return -1;
+    rade_bpf_init(a, RADE_BPF_NTAP, (float)RADE_FS, 1.2f * (wN - w0) * (float)RADE_FS / (2.0f * (float)M_PI),
+                  (wN + w0) * (float)RADE_FS / (2.0f * (float)M_PI) / 2.0f, 300);
+    memcpy(b, a, sizeof *a);
+    for (int i = 0; i < N; i++) { x[i].real = frnd(0.5f); x[i].imag = frnd(0.5f); }
+    for (unsigned j = 0; j < sizeof BL / sizeof BL[0]; off += BL[j++]) {
+        rade_bpf_process_c(a, y + off, x + off, BL[j]);
+        rade_bpf_process(b, x + off, x + off, BL[j]);
+    }
+    for (int i = 0; i < N; i++)
+        if (memcmp(&x[i], &y[i], sizeof x[i])) { o705_api->log("fdv bench: band-pass: NEON differs from rade_c C at sample %d", i); return -1; }
+    if (memcmp(&a->phase, &b->phase, sizeof a->phase) || memcmp(a->mem_re, b->mem_re, sizeof a->mem_re) || memcmp(a->mem_im, b->mem_im, sizeof a->mem_im)) return -1;
+    o705_api->log("fdv bench: band-pass: NEON = rade_c C bit for bit, %d samples", N);
+    return 0;
 }
 
 __attribute__((naked, noinline)) static void on_stack(void *top, void (*fn)(void));
@@ -280,6 +310,18 @@ static int open_body(int item, int int8, uint32_t *need)
         o705_radeencv2_w = (const WeightArray (*)[])w;
         if (rade_tx_v2_init(TX2, 1)) return -2;
         break;
+    case RADEB_BPF2: {                                  /* the band-pass as rade_rx_v2_init sets it up (14 carriers, 1.2 x their width) */
+        rade_v2_ofdm *o = take(sizeof *o);
+        float w0, wN;
+        if (!o || !(bpf = take(sizeof *bpf))) break;
+        rade_v2_ofdm_init(o);
+        w0 = o->w[0]; wN = o->w[RADE_V2_NC - 1];
+        rade_bpf_init(bpf, RADE_BPF_NTAP, (float)RADE_FS, 1.2f * (wN - w0) * (float)RADE_FS / (2.0f * (float)M_PI),
+                      (wN + w0) * (float)RADE_FS / (2.0f * (float)M_PI) / 2.0f, RADE_V2_SYM_LEN + RADE_BPF_NTAP);
+        for (int i = 0; i < RADE_V2_SYM_LEN; i++) { U->b2.in[i].real = frnd(0.5f); U->b2.in[i].imag = frnd(0.5f); }
+        if (bpf_check(o)) return -2;
+        w = (const WeightArray *)1;
+        break; }
     default: return -2;
     }
     if (!w) goto small;
@@ -360,6 +402,10 @@ static void step_body(void)
         for (int i = 0; i < RADE_V2_FRAMES_PER_STEP * RADE_V2_NB_TOTAL_FEATURES; i++) U->t2.f[i] = frnd(1.0f);
         chk += (uint32_t)rade_tx_v2_process(TX2, U->t2.out, U->t2.f) + (uint32_t)(int32_t)(U->t2.out[3].real * 1000.0f);
         break;
+    case RADEB_BPF2:
+        rade_bpf_process(bpf, U->b2.out, U->b2.in, RADE_V2_SYM_LEN);
+        chk += (uint32_t)(int32_t)(U->b2.out[17].real * 1000.0f);
+        break;
     case RADEB_SYNC1: sync1_step(); break;
     case RADEB_ACQ1: acq1_step(); break;
     case RADEB_MOD1:
@@ -413,4 +459,4 @@ static int ready(void)
 
 static const struct radeb_exports X = { RADEB_EXPORTS_VER, name, rate_milli, open_item, step, check, stack_used, nitems, chain, ready };
 static int init(const struct o705_modapi *api) { o705_api = api; return 0; }
-O705_MODULE("RADEB", "rade_c-9d7a950-b2", init, 0, &X, RADEB_EXPORTS_VER, 0, O705_MOD_F_FPU);
+O705_MODULE("RADEB", "rade_c-5f4b682-b3", init, 0, &X, RADEB_EXPORTS_VER, 0, O705_MOD_F_FPU);

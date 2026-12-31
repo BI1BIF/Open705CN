@@ -501,7 +501,8 @@ def t_charge_only():
     """woken by DC (DSFR 0008), not by the key: the charge-only start (20261225: charging while off, emu/fw/test_fw_power.py
     wake_*); nothing else starts (no SD, no home screen, no receiver), the display dark; DSFR flags cleared; the start is still
     confirmed after 2 s. This rig cannot charge (BTSENC 0 against BTVIN 890: hold `sense`), so the radio goes back to deep standby,
-    the charger inhibited, POWER the only wake source (DC and USB are present). A wake by the key (0400) is a normal start."""
+    the charger inhibited, POWER + DC + USB armed, DC and USB (present) on the rising edge = their unplug (20261226). A wake by the key
+    (0400) is a normal start."""
     bad = []; res = {}
     ds = Ds(0x0008)
     s = session(extra=lambda s_: s_.board.add(0xFCFF1800, 0xFCFF1812, ds))
@@ -513,7 +514,7 @@ def t_charge_only():
     ok(s.w.count() == 1, "charge-only start not confirmed (count %d)" % s.w.count(), bad)
     ok(s.board.sub.backlight == 0 and s.u32("hmi_lcd_ok") == 0 and not s.board.pwrs_on, "charge-only: display not dark (backlight %s)" % s.board.sub.backlight, bad)
     s.m.run(until=lambda: s.board.cpg.r.get(0xFCFE0020, 0) & 0xC0 == 0xC0 or s.m.t() > 12.0, chunk=20000, max_seconds=600)
-    ok(s.board.cpg.r.get(0xFCFE0020, 0) & 0xC0 == 0xC0 and ds.r.get(0xFCFF1804) == 0x0400, "cannot charge: no deep standby (DSSSR %s)" % ds.r.get(0xFCFF1804), bad)
+    ok(s.board.cpg.r.get(0xFCFE0020, 0) & 0xC0 == 0xC0 and ds.r.get(0xFCFF1804) == 0x2408 and ds.r.get(0xFCFF1806, 0) & 0x2418 == 0x2008, "cannot charge: no deep standby (DSSSR %s DSESR %s; want 2408 / 2008: DC + USB present wake on unplug, 20261226)" % (ds.r.get(0xFCFF1804), ds.r.get(0xFCFF1806)), bad)
     ok("power: charging while off ends (cannot charge: sense)" in s.ram_log(), "log: %s" % s.ram_log()[-400:], bad)
     ok(s.wdt_reset_at is None, "restarted", bad)
     common(s, bad)

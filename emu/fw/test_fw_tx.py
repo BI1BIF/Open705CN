@@ -1000,7 +1000,7 @@ def t_gate_eq():
 
 @test
 def t_cessb():
-    """20261225 (GitHub issue 12, IF-DSP 27E): CESSB. Settings txcessb (0 | 1, default 0 = off) and txcessbl (1..12 dB, default 6), other values
+    """20261225 (GitHub issue 12, IF-DSP 27E): CESSB. Settings txcessb (0 | 1, default 1 = on since 20261227, owner: measured on the radio) and txcessbl (1..12 dB, default 6), other values
     refused; console `tx cessb [on|off|<1..12>]`; every voice key-up sends 7E 0E mm dd after 7E 08 and before the key word - USB / LSB with
     bit 0 = the setting, AM / FM / the test tone with bit 0 clear (voice SSB with the microphone only); a change while keyed goes out at once
     (the IF-DSP takes the level at once, on / off from the next key); `tx status` has the CESSB line with E81 (running, on, level), E7F (gain
@@ -1009,13 +1009,15 @@ def t_cessb():
     s, p = session(); bad = []; b = s.board
     C.connect(s)
     p.call(F.SET_FREQ, F.freq(HZ)); p.call(F.SET_MODE, F.mode(API_MODE["USB"], 2)); s.run_for(0.3)
-    for k, want in (("txcessb", b"txcessb=0"), ("txcessbl", b"txcessbl=6")):
+    for k, want in (("txcessb", b"txcessb=1"), ("txcessbl", b"txcessbl=6")):
         n = len(p.events)
         st, d, ans = p.call(F.SETTINGS_GET, F.setting(k))
         ok(st == F.OK and any(want in e[2] for e in p.events[n:] if e[0] == 0x8027), "%s default: %s %r" % (k, st, [e[2][:24] for e in p.events[n:] if e[0] == 0x8027]), bad)
+    ok("rad_cessb" in s.syms and struct.unpack("<i", s.m.mem(s.syms["rad_cessb"], 4))[0] == 1, "MENU > Receiver > CESSB shows ON by default (app rad_cessb)", bad)   # 20261227
     for kv in ("txcessb=2", "txcessb=", "txcessbl=0", "txcessbl=13", "txcessbl=a", "txcessbl=6x"):
         st, d, _ = p.call(F.SETTINGS_PUT, F.setting(kv)); ok(st != F.OK, "%s accepted (%s)" % (kv, st), bad)
-    t = C.cmd(s, "tx cessb"); ok("CESSB off, level 6 dB" in t and "7e0e0006" in t, "tx cessb: %r" % t[-200:], bad)
+    t = C.cmd(s, "tx cessb"); ok("CESSB ON, level 6 dB" in t and "7e0e0106" in t, "tx cessb (20261227: on by default): %r" % t[-200:], bad)
+    t = C.cmd(s, "tx cessb off"); ok("CESSB off, level 6 dB" in t and "7e0e0006" in t, "tx cessb off: %r" % t[-200:], bad)
     t = C.cmd(s, "tx cessb on"); ok("CESSB ON, level 6 dB" in t and "7e0e0106" in t and "next voice key" in t, "tx cessb on: %r" % t[-200:], bad)
     t = C.cmd(s, "tx cessb 9"); ok("level 9 dB" in t and "7e0e0109" in t, "tx cessb 9: %r" % t[-200:], bad)
     t = C.cmd(s, "tx cessb 13"); ok("usage" in t, "tx cessb 13: %r" % t[-120:], bad)
@@ -1070,7 +1072,7 @@ def t_cessb():
     ws, ik = key_seq("cw", "CW")
     ok(not any(w >> 16 == 0x7E0E for w in ws), "CW key-up sends 7E 0E: %s" % hx(ws[:10]), bad)
     unkey()
-    p.call(F.SETTINGS_PUT, F.setting("txcessb=0")); p.call(F.SETTINGS_PUT, F.setting("txcessbl=6"))
+    p.call(F.SETTINGS_PUT, F.setting("txcessb=1")); p.call(F.SETTINGS_PUT, F.setting("txcessbl=6"))
     ok(not s.m.violations, "violations %s" % s.m.violations[:3], bad)
     return bad
 
@@ -2843,6 +2845,101 @@ def t_4m_drive():
     return bad
 
 
+def bias_at(s, p, bad, hz, lo, hi):
+    """FIDV / DIDV (D/A DPSTB channels 1 / 2) and the new RT-core log lines of one key at hz"""
+    b = s.board
+    p.call(F.SET_FREQ, F.freq(hz)); s.run_for(0.3)
+    l0 = len(s.ram_log()); a0 = len(tb.app_log(s))
+    keyed(s, p, bad, hz=hz, lo=lo, hi=hi); s.run_for(0.3)
+    dp = b.rfbus.dac["DPSTB"]; r = (dp.get(1), dp.get(2), s.ram_log()[l0:], "\n".join(tb.app_log(s)[a0:]))
+    ptt(p, 0); p.call(F.TX_ABORT); s.run_for(0.6)
+    return r
+
+
+@test
+def t_cal_group():
+    """20261228 (GitHub issue 16: PTT, no RF on two radios, not on the owner's): ONE calibration group whose power table fails the
+    plausibility check no longer throws away the whole block. Before, every group fell back to ICOM's ROM default, whose PA bias is
+    FIDV / DIDV 0 / 0 (no gate bias): keyed, 0 W on every band. Now only that group's power table (Po points, power curve, the APC words)
+    is ICOM's default; the bias, the drive bytes and every other group stay this radio's. Here group 4 (430 MHz) has a Po table that
+    is not rising: 14.1 MHz keys with group 0's bias, 435 MHz with group 4's own; `tx cal` and the log name group 4's power table"""
+    import test_fw_console as C
+    c = bytearray(eur_cal()); o = 0x18 + 14 * 4 + 2 * 3; c[o] = 0; c[o + 1] = 0      # group 4: Po point 3 = 0 (below point 2)
+    s, p = session(cal=bytes(c)); bad = []
+    t_end = s.m.t() + 60.0
+    s.m.run(until=lambda: "rx: on " in s.ram_log() or s.m.t() > t_end, chunk=20000, max_seconds=1200); s.run_for(1.0)
+    C.connect(s)
+    t = C.cmd(s, "tx cal")
+    ok("this radio's" in t, "tx cal: this radio's block not used: %r" % t[:300], bad)
+    ok("group 4" in t and "power table not plausible" in t, "tx cal does not name group 4's power table: %r" % t[:400], bad)
+    ok("cal: calibration block" in s.ram_log() and "group 4: power table not plausible" in s.ram_log(), "log: %r" % [x for x in s.ram_log().splitlines() if "cal:" in x], bad)
+    f, d, _, _ = bias_at(s, p, bad, HZ, 14000000, 14350000)
+    ok((f, d) == CAL_BIAS[0], "14.1 MHz: FIDV / DIDV %s / %s (want group 0's %s)" % (f, d, CAL_BIAS[0]), bad)
+    f, d, _, _ = bias_at(s, p, bad, 435000000, 430000000, 440000000)
+    ok((f, d) == CAL_BIAS[4], "435 MHz: FIDV / DIDV %s / %s (want group 4's own %s)" % (f, d, CAL_BIAS[4]), bad)
+    ok(all(not e.writes for e in s.board.eeproms if e.addr not in (0x51, 0x53)), "EEPROM outside block S's chips written", bad)
+    ok(not s.m.violations, "violations %s" % s.m.violations[:3], bad)
+    return bad
+
+
+@test
+def t_am_ratio():
+    """20261228 (radio 2026-12-28: AM carrier 9.3 W at 100 %, 14.2 MHz; the IC-705 is 2.5 W carrier in AM, SM p.24 "HF POWER AM Ratio" set to
+    2.5 W, also 50M / 70M / VHF / UHF): stock FUN_200626f4 scales the APC target in AM by the group's AM ratio byte, POCV = p x corr / d[6]
+    x cal[0x135 + g] / 255 (ROM default 0x7C = 0.486 of the APC voltage, ~2.4 W of 10 W); the drive (DRIV) is not scaled. Here group 0's byte
+    is 0x60, group 3's 0x50: AM at 14.1 MHz / 145 MHz keys with POCV = the USB POCV x byte / 255 and the USB DRIV; USB / FM / CW unchanged
+    (the same POCV as without the byte); `tx cal` prints each group's AM ratio"""
+    import test_fw_console as C
+    c = bytearray(eur_cal()); c[0x135 + 0] = 0x60; c[0x135 + 3] = 0x50
+    s, p = session(cal=bytes(c)); bad = []; res = {}
+    t_end = s.m.t() + 60.0
+    s.m.run(until=lambda: "rx: on " in s.ram_log() or s.m.t() > t_end, chunk=20000, max_seconds=1200); s.run_for(1.0)
+    C.connect(s)
+    C.cmd(s, "tx enable on"); C.cmd(s, "tx power 100")
+    def key(hz, mode):
+        p.call(F.SET_FREQ, F.freq(hz)); s.run_for(0.3)
+        C.cmd(s, "tx mode %s" % mode); s.run_for(0.3)
+        l0 = len(s.ram_log())
+        C.cmd(s, "tx key 2"); s.run_for(0.8)
+        r = (dm(s, 1), dm(s, 2), [x for x in s.ram_log()[l0:].splitlines() if "Hz band row" in x])
+        con_off_wait(s, C)
+        return r
+    for hz, g, b in ((14100000, 0, 0x60), (145000000, 3, 0x50)):
+        u = key(hz, "usb"); a = key(hz, "am"); f = key(hz, "fm"); w = key(hz, "cw")
+        res[hz] = dict(usb=u[:2], am=a[:2], fm=f[:2], cw=w[:2])
+        ok(u[0] > 0 and u[2], "%d Hz USB: not keyed / POCV %s %r" % (hz, u[0], u[2]), bad)
+        ok(a[0] == u[0] * b // 255, "%d Hz AM: POCV %s, want USB %s x %d / 255 = %s (group %d's AM ratio)" % (hz, a[0], u[0], b, u[0] * b // 255, g), bad)
+        ok(a[1] == u[1], "%d Hz AM: DRIV %s, want the USB %s (stock: the drive is not scaled)" % (hz, a[1], u[1]), bad)
+        ok(f[0] == u[0] and w[0] == u[0], "%d Hz FM / CW POCV %s / %s, want the USB %s (only AM is scaled)" % (hz, f[0], w[0], u[0]), bad)
+    t = C.cmd(s, "tx cal")
+    g0 = [x for x in t.splitlines() if "g0 HF" in x]; g3 = [x for x in t.splitlines() if "g3 144M" in x]
+    ok(g0 and "AM ratio 96" in g0[0] and g3 and "AM ratio 80" in g3[0], "tx cal AM ratio: %r / %r" % (g0, g3), bad)
+    C.cmd(s, "tx enable off")
+    ok(not s.m.violations, "violations %s" % s.m.violations[:3], bad)
+    print("am_ratio", res)
+    return bad
+
+
+@test
+def t_cal_nobias():
+    """20261228 (issue 16): a key whose PA bias is FIDV / DIDV 0 / 0 (ICOM's ROM default: the idling-current alignment never ran, or no
+    usable block) gives no RF. It still keys (no new refusal) but says so: the RT-core logs "no PA bias", EV_TX_STATE carries
+    O705_TXF_NOBIAS and the application tells the operator. A blank block (all 0xFF) is still rejected as a whole (ICOM's defaults)"""
+    import test_fw_console as C
+    s, p = session(cal=bytes([0xFF]) * 0x194); bad = []
+    t_end = s.m.t() + 60.0
+    s.m.run(until=lambda: "rx: on " in s.ram_log() or s.m.t() > t_end, chunk=20000, max_seconds=1200); s.run_for(1.0)
+    C.connect(s)
+    t = C.cmd(s, "tx cal")
+    ok("NOT readable / not plausible" in t, "tx cal: a blank block taken: %r" % t[:300], bad)
+    f, d, rl, al = bias_at(s, p, bad, HZ, 14000000, 14350000)
+    ok((f, d) == (0, 0), "blank block: FIDV / DIDV %s / %s (want ICOM's default 0 / 0)" % (f, d), bad)
+    ok("no PA bias" in rl, "RT-core log of the key: %r" % rl[-600:], bad)
+    ok("no PA bias" in al, "application log of the key: %r" % al[-600:], bad)
+    ok(not s.m.violations, "violations %s" % s.m.violations[:3], bad)
+    return bad
+
+
 def g1_aligned_cal(g2_aligned=False):
     """20261220v80: eur_cal (every group's bias aligned) + group 1 (50 MHz) with Po points, power curve and drive bytes that differ from
     ICOM's ROM default and are the same at all three of its frequency points (drive triple, POCV correction): what group 1 gives is
@@ -2906,10 +3003,10 @@ def t_4m_tables():
 
 
 # ------------------------------------------------------------------ 20261221: PA protection, the IF notch 37-50 MHz, Po per band row, bias
-def con_session():
+def con_session(cal=None):
     """a session with the console connected and the receiver running (as t_4m_drive)"""
     import test_fw_console as C
-    s, p = session()
+    s, p = session(cal=cal)
     t_end = s.m.t() + 60.0
     s.m.run(until=lambda: "rx: on " in s.ram_log() or s.m.t() > t_end, chunk=20000, max_seconds=1200); s.run_for(1.0)
     C.connect(s)
@@ -3023,7 +3120,7 @@ def t_po_corr():
     k_lo < k_hi), and Po = raw x factor"""
     s, p, C = con_session(); bad = []
     import re
-    C.cmd(s, "tx enable on")
+    C.cmd(s, "tx pocorr on"); C.cmd(s, "tx enable on")   # 20261228: off by default (t_po_corr_off)
     # hz -> (lowest, highest) factor x 1000 of the anchors of the points around it (rtcore/tx.c pocorr)
     for hz, (klo, khi) in ((14200000, (1194, 1771)), (28500000, (1417, 1854)), (52000000, (900, 1338)), (144200000, (1427, 1646)), (7100000, (1331, 1766)), (432200000, (978, 1125))):
         ks = []
@@ -3078,6 +3175,7 @@ def t_po_table():
     the detector: 0.7 .. 5.5, 630 m (no LPF, the coupler far off at 475 kHz) up to 25 (a bad table entry cannot hide a power error)"""
     import re
     s, p, C = con_session(); bad = []; res = {}
+    C.cmd(s, "tx pocorr on")   # 20261228: off by default (t_po_corr_off)
     t = C.cmd(s, "tx pocorr"); res["pocorr"] = t
     ok("Po meter correction" in t and "display only" in t, "header %r" % t[:300], bad)
     for row, pts in ((0, ("0.475 MHz x23.865/22.303",)), (10, ("14.200 MHz x1.194/1.771",)),
@@ -3107,6 +3205,117 @@ def t_po_table():
     con_off_wait(s, C)
     ok(not s.m.violations, "violations %s" % s.m.violations[:3], bad)
     print("po_table", {k: v for k, v in res.items() if k != "pocorr"})
+    return bad
+
+
+@test
+def t_po_corr_off():
+    """20261228 (GitHub issue 16, KC3PZD: Po 15.6 W at 2 m 100 % = raw 9.5 W x 1.646): the Po correction table was measured on ONE radio (the
+    owner's, Siglent 2026-12-22) and is wrong on every other radio, so it is OFF by default: setting txpocorr (0 | 1, default 0; the
+    application stores "pocorr", MENU > Meters > Po bench correction, app rad_pocorr 0); the meter and `tx status` show the raw Po of this
+    radio's calibration table (Po = raw, no factor); `tx pocorr` says OFF; `tx pocorr on` (or txpocorr=1) brings the table back (x factor,
+    20261222v98 Siglent table), `tx pocorr off` removes it; other values refused"""
+    import re
+    s, p, C = con_session(); bad = []
+    n = len(p.events)
+    st, d, ans = p.call(F.SETTINGS_GET, F.setting("txpocorr"))
+    ok(st == F.OK and any(b"txpocorr=0" in e[2] for e in p.events[n:] if e[0] == 0x8027), "txpocorr default: %s %r" % (st, [e[2][:24] for e in p.events[n:] if e[0] == 0x8027]), bad)
+    ok("rad_pocorr" in s.syms and struct.unpack("<i", s.m.mem(s.syms["rad_pocorr"], 4))[0] == 0, "MENU > Meters > Po bench correction shows off by default (app rad_pocorr)", bad)
+    for kv in ("txpocorr=2", "txpocorr=", "txpocorr=a", "txpocorr=1x"):
+        st, d, _ = p.call(F.SETTINGS_PUT, F.setting(kv)); ok(st != F.OK, "%s accepted (%s)" % (kv, st), bad)
+    t = C.cmd(s, "tx pocorr"); ok("Po meter correction OFF" in t, "tx pocorr (default off): %r" % t[:300], bad)
+    C.cmd(s, "tx enable on")
+    hz = 144200000
+    con_tune(s, p, C, hz, secs=3, pct=100, settle=0.8)
+    t = C.cmd(s, "tx status")
+    m = re.search(r"tx: Po (\d+)\.(\d) W \(raw\), SWR", t)
+    ok(m and int(m.group(1)) * 10 + int(m.group(2)) > 0, "off: status %r" % t[:400], bad)
+    ok("Siglent table" not in t, "off: the factor still shown: %r" % t[:400], bad)
+    con_off_wait(s, C)
+    t = C.cmd(s, "tx pocorr on"); ok("Po meter correction ON" in t, "tx pocorr on: %r" % t[:300], bad)
+    con_tune(s, p, C, hz, secs=3, pct=100, settle=0.8)
+    t = C.cmd(s, "tx status")
+    m = re.search(r"tx: Po (\d+)\.(\d) W \(raw (\d+)\.(\d) W x (\d+)\.(\d{3}), 20261222v98 Siglent table\)", t)
+    ok(m and 1427 <= int(m.group(5)) * 1000 + int(m.group(6)) <= 1646, "on: status %r" % t[:400], bad)
+    con_off_wait(s, C)
+    n = len(p.events)
+    p.call(F.SETTINGS_GET, F.setting("txpocorr"))
+    ok(any(b"txpocorr=1" in e[2] for e in p.events[n:] if e[0] == 0x8027), "txpocorr after tx pocorr on: %r" % [e[2][:24] for e in p.events[n:] if e[0] == 0x8027], bad)
+    t = C.cmd(s, "tx pocorr off"); ok("Po meter correction OFF" in t, "tx pocorr off: %r" % t[:300], bad)
+    st, d, _ = p.call(F.SETTINGS_PUT, F.setting("txpocorr=1")); ok(st == F.OK, "txpocorr=1: %s" % st, bad)
+    t = C.cmd(s, "tx pocorr"); ok("Po meter correction ON" in t, "after txpocorr=1: %r" % t[:300], bad)
+    t = C.cmd(s, "tx pocorr maybe"); ok("usage" in t, "tx pocorr maybe: %r" % t[:200], bad)
+    t = C.cmd(s, "tx help"); ok("tx pocorr [on|off]" in t, "tx help: %r" % t[-400:], bad)
+    ok(not s.m.violations, "violations %s" % s.m.violations[:3], bad)
+    return bad
+
+
+
+def stock_po_mw(cal, g, forl, ref):
+    """ICOM's Po (decompiled stock FUN_200b54xx, part_010.c ~5530): FORL x point 6 / ref(f) (the power-balance FORL at 100 % of the
+    frequency), then interpolated over the group's points 0, 0.1, 0.5, 1, 2.5, 5, 10 W with point 6 taken as point 6 x 19 / 20"""
+    pts = [0] + [cal[0x18 + 14 * g + 2 * k] | cal[0x19 + 14 * g + 2 * k] << 8 for k in range(1, 7)]
+    p6 = pts[6]; x = forl * p6 // ref if ref else forl
+    xs = pts[:]; xs[6] = p6 * 19 // 20; ys = [0, 100, 500, 1000, 2500, 5000, 10000]
+    i = 0
+    while i < 7 and x >= xs[i]: i += 1
+    i = 6 if i == 7 else max(i, 1)
+    return ys[i - 1] + (ys[i] - ys[i - 1]) * (x - xs[i - 1]) // (xs[i] - xs[i - 1])
+
+
+@test
+def t_po_balance():
+    """20261228 (issues 16 / 5; owner's radio: FORL ~0.75 x the Po points at the real 10 W on every band): ICOM's Po meter divides FORL by the
+    POWER BALANCE value of the frequency (u16 FORL at 100 % from SM p.24 steps 13-22: HF cal +0x152 + 2 x sub-band (the sub-bands of the
+    +0x13E balance bytes), 50M +0x166 x3, 144M +0x16C x3, 430M +0x172 x4 over the +0x148.. frequency axes; 70M none) times point 6, and
+    takes point 6 as x19/20 (decompiled stock, `part_010.c` ~5530). A block whose 12-15 MHz balance value is 3/4 of point 6: 14.2 MHz TUNE
+    shows the stock Po of its FORL (x 4/3), 7.1 MHz (balance = point 6) the stock Po without the factor; `tx cal` lists the balance values"""
+    import re
+    cal = bytearray(eur_cal()); g0p6 = cal[0x24] | cal[0x25] << 8
+    ref = g0p6 * 3 // 4; cal[0x15C] = ref & 0xFF; cal[0x15D] = ref >> 8          # sub-band 5 (12..15 MHz)
+    s, p, C = con_session(cal=bytes(cal)); bad = []
+    t = C.cmd(s, "tx cal")
+    ok("balance" in t and (" %d " % ref) in t, "tx cal: no balance values / %d missing: %r" % (ref, [l for l in t.splitlines() if "balance" in l]), bad)
+    C.cmd(s, "tx enable on")
+    for hz, r in ((14200000, ref), (7100000, g0p6)):
+        con_tune(s, p, C, hz, secs=3, pct=100, settle=0.8)
+        st = C.cmd(s, "tx status")
+        m = re.search(r"tx: Po (\d+)\.(\d) W .*\(FORL (\d+) ", st)
+        ok(m, "%d Hz: status %r" % (hz, st[:300]), bad)
+        if m:
+            shown = int(m.group(1)) * 10 + int(m.group(2)); forl = int(m.group(3)); want = stock_po_mw(cal, 0, forl, r) // 100
+            ok(forl > 20 and abs(shown - want) <= 1, "%d Hz: Po %d (0.1 W) for FORL %d, stock %d" % (hz, shown, forl, want), bad)
+            print("po_balance %d Hz FORL %d Po %d stock %d" % (hz, forl, shown, want))
+        con_off_wait(s, C)
+    ok(not s.m.violations, "violations %s" % s.m.violations[:3], bad)
+    return bad
+
+@test
+def t_pocv_rx():
+    """20261228 (radio: every key rose over ~1.2 s to full power, CW included): POCV (IC111 DA1, the APC target, SM p.86 IC1051 + / R1066 and
+    R1059 -> the AM half) is held in receive, as stock writes it at the band set-up already in receive (main/diag/M_TX.md 2.2) and keeps it at
+    the un-key (2.4: only DRIV / FIDV / DIDV go to 0). With POCV 0 both halves of IC1051 pull the gain bus (C1008 2.2 uF) down through D1052 /
+    D1051; after the key it recharged only through R1009 4.7 M. Receiver running, TX disabled: DA1 = the 100 % POCV of the TX frequency's row
+    within 1 s; tuned to another row: rewritten; keyed at 10 %: the key's own POCV; after the un-key: the receive POCV again (never 0). 20261229 (radio: POCV alone did not help): ICCV (IC111 DA3) is held the same way - with ICCV 0 the IDP half of IC1052 held
+    the bus down through D1056 / R1076 470 R (SM p.86); stock writes ICCV at the band set-up too (M_TX.md 2.2). Radio 20261229v03: full power in ~12 ms"""
+    s, p, C = con_session(); bad = []
+    import re
+    p.call(F.SET_FREQ, F.freq(14200000)); s.run_for(1.2)
+    rx14 = dm(s, 1)
+    ok(rx14 >= 150, "receive, TX disabled, 14.2 MHz: POCV %d (want the 100 %% value, >= 150)" % rx14, bad)
+    ic14 = dm(s, 3)
+    ok(ic14 > 0, "receive, 14.2 MHz: ICCV %d (want the row's drain-current limit, not 0: IC1052 pin 7 pulls the bus down via D1056 with ICCV 0)" % ic14, bad)
+    p.call(F.SET_FREQ, F.freq(144200000)); s.run_for(1.2)
+    rx144 = dm(s, 1)
+    ok(rx144 >= 150, "receive, 144.2 MHz: POCV %d" % rx144, bad)
+    C.cmd(s, "tx enable on")
+    t, on, lg = con_tune(s, p, C, 14200000, secs=2, pct=10, settle=0.6)
+    m = re.search(r"POCV (\d+)", on or "")
+    ok(m and dm(s, 1) == int(m.group(1)) and int(m.group(1)) < rx14, "keyed at 10 %%: POCV %d, ON line %r (receive %d)" % (dm(s, 1), on, rx14), bad)
+    con_off_wait(s, C); s.run_for(0.5)
+    ok(dm(s, 1) == rx14, "after the un-key: POCV %d, want the receive value %d" % (dm(s, 1), rx14), bad)
+    ok(dm(s, 3) == ic14, "after the un-key: ICCV %d, want the receive value %d" % (dm(s, 3), ic14), bad)
+    ok(not s.m.violations, "violations %s" % s.m.violations[:3], bad)
     return bad
 
 

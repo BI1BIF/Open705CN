@@ -66,7 +66,7 @@
  *    the carrier = the dial) are forwarded to the scope ring as in receive (rx_scope_tx); closed again before the un-key words, then the
  *    receiver's scope is opened as before. CW / TUNE and the wide spans (FPGA-fed scope link): closed while transmitting as before.
  * 20261225 (GitHub issue 12, IF-DSP 27E): CESSB (Controlled Envelope SSB) - every voice key-up sends 7E 0E mm dd after 7E 08 (mm bit 0 =
- *    on, dd = level 1..12 dB, default off / 6 dB: settings txcessb / txcessbl, console `tx cessb on|off|<1..12>`, MENU > Receiver > CESSB /
+ *    on, dd = level 1..12 dB, default ON (20261227) / 6 dB: settings txcessb / txcessbl, console `tx cessb on|off|<1..12>`, MENU > Receiver > CESSB /
  *    CESSB level, stored by the application as "cessb" / "cessblvl"). Voice USB / LSB only: in AM / FM, the data modes (USB-D / LSB-D),
  *    with the test tone or the CPU's transmit stream the word goes out with bit 0 clear. A change while keyed is sent at once (the IF-DSP
  *    applies on / off from the next key, the level at once, slewed). `tx status` reads E7F (gain now), E80 (lowest since the key), E81
@@ -303,9 +303,10 @@ static struct {
     uint8_t bt_key;                         /* 20261216v05: the key being made is the headset PTT's (key_up: word 00 bits 5 + 2, word 01 bit 10 clear) */
     volatile uint8_t bt_keyed;              /* 20261216v05: keyed by the headset PTT (the interrupt: un-keyed at once when the headset link goes) */
     uint8_t btg_sent;                       /* 20261216v07: the 7E 0A gain sent with this headset key (0xFF none): a change while keyed goes at once */
+    uint8_t pocorr; /* Optional display correction only, default off */
     uint8_t cessb, cessb_lvl;               /* 20261225 (issue 12): CESSB on (txcessb, default off) and its level in dB (txcessbl 1..12, default 6): 7E 0E with every voice key-up */
 } X = { .btg_sent = 0xFFu, .timeout_s = 60, .rx_hz = 7074000u, .rx_mode = O705_MODE_USB, .scope_rate = 0, .w_rx = W_RX, .w_tx2 = W_TX2, .w_tx3 = W_TX3, .micg = MICGAIN_DEF, .usbmod = 50,
-        .txbw = TXBW_DEF, .blank_ms = TXBLANK_DEF, .gate = 1, .gthr = GTHR_DEF, .blank_auto = 1, .cessb_lvl = CESSB_LVL_DEF };
+        .txbw = TXBW_DEF, .blank_ms = TXBLANK_DEF, .gate = 1, .gthr = GTHR_DEF, .blank_auto = 1, .cessb = 1, .cessb_lvl = CESSB_LVL_DEF };
 static void tx_con_poll(void);
 /* 20261216v05: the Bluetooth headset PTT. BTPTT = IC1131 HRM1016 pin 6 PIO[6] with R1138 100 k to ground (SM p87), to the CPU ball A9 =
  * P5_6 (SM p85); high = pressed (stock FUN_20010a0c reads PPR5 bit 6 only while a headset is connected). Sampled every millisecond in the
@@ -612,7 +613,10 @@ static unsigned pa_pct(uint32_t hz, unsigned pct)   /* the power after the PA pr
  * The v94 table (from the 12-20 / 12-21 runs, whose `tx status` was read after the un-key: "last values") is replaced: today 28.5 MHz showed
  * 6.4 W for 9.10 W, 70.2 MHz 0.2 W for 0.87 W with it.
  * DISPLAY ONLY: the drive words, the APC target, the 4 m cap, the Id guard, the SWR and every other PA limit keep the raw FORL - a factor
- * cannot raise the output. */
+ * cannot raise the output.
+ * 20261228 (GitHub issue 16, KC3PZD: 2 m 100 % shown 15.6 W = raw 9.5 W x 1.646; an external meter read 3.24 W at 50 % where the screen said 7.2 W):
+ * the table is this radio's alone and wrong on any other, so it is OFF by default (setting txpocorr, MENU > Meters > Po bench correction,
+ * `tx pocorr on|off`): the meter shows the raw Po of the radio's own calibration table, as ICOM's firmware does. */
 struct pok { uint32_t hz; uint16_t rlo, klo, rhi, khi; };   /* raw mW / factor x 1000 at 10 % and at 100 % */
 static const struct { uint8_t row, n; struct pok p[6]; } pocorr[] = {
     {  0, 1, { { 475000u, 37, 23865, 343, 22303 } } },      /* 630 m: no LPF below 1.8 MHz - the carrier only (2f -8 dBc, docs/TX_OWN.md 5.2) */
@@ -666,7 +670,9 @@ static unsigned po_k(uint32_t hz, unsigned mw)   /* the Po correction x 1000 at 
 }
 static int pocorr_describe(char *o, int cap)   /* 20261222v94 `tx pocorr`: which band rows have Po factors (measured) and which do not (x1.000); v98: two anchors a point */
 {
-    int n = snprintf_(o, cap, "tx: Po meter correction (display only: drive, APC, 4 m cap, PA guards and SWR use the raw power); factor = Siglent / raw Po (2026-12-22, 13.0 V, 50 dB pad, TUNE 3 s), x<at 10 %%>/<at 100 %%> a point, linear in raw power and in frequency\n");
+    int n = snprintf_(o, cap, "tx: Po meter correction %s\n", X.pocorr ? "ON (one radio's table)"
+                      : "OFF (default: raw Po)");
+    if (n < cap) n += snprintf_(o + n, cap - n, "tx: Po meter correction (display only: drive, APC, 4 m cap, PA guards and SWR use the raw power); factor = Siglent / raw Po (2026-12-22, 13.0 V, 50 dB pad, TUNE 3 s), x<at 10 %%>/<at 100 %%> a point, linear in raw power and in frequency\n");
     uint32_t have = 0; int run0 = -1;
     for (unsigned r = 0; r < POCORR_N && n < cap; r++) {
         int row = pocorr[r].row, k = pocorr[r].n; uint32_t lo = tx_band[row].lo, hi = row_top(row) == 0xFFFFFFFFu ? 470000000u : row_top(row);   /* (the last row: printed to the top of the tuning range) */
@@ -691,9 +697,10 @@ static int pocorr_describe(char *o, int cap)   /* 20261222v94 `tx pocorr`: which
     if (n < cap) n += snprintf_(o + n, cap - n, " (rows 21 / 22 = 40 / 45 MHz: TX refused; 25 = 74.8-108 MHz and 26 = airband: not measured)\n");
     return n;
 }
+static int tx_am(unsigned mode) { return mode == O705_MODE_AM || mode == O705_MODE_AMD; }   /* 20261228: the key is AM / AM-D (the AM ratio of values()) */
 struct vals { uint8_t pocv, driv, iccv, fidv, didv, vut1, vut2, trapv, p; };
 static unsigned vd_thr(unsigned b) { return ((b - 4u) * 0x6ADu / 100u) * 0x3FFu / 0xCE4u; }
-static void values(uint32_t hz, unsigned pct, unsigned vd, unsigned cap, int tx, struct vals *o)
+static void values_mode(unsigned mode, uint32_t hz, unsigned pct, unsigned vd, unsigned cap, int tx, struct vals *o)
 {
     int i = band_of(hz), g = BT(i, 5), gt = tgrp(i), k;   /* (gt: 20261220v80 tbl4m - the power curve / drive bytes; g: bias, ICCV) */
     const uint8_t *c = C, *d = c + 0x5E + 8 * gt;
@@ -721,6 +728,7 @@ static void values(uint32_t hz, unsigned pct, unsigned vd, unsigned cap, int tx,
         for (int j = 0; j < 3; j++) cs[j] = itp8(f16, ax, c, sb + j, 3, n);
     }
     o->p = (uint8_t)p; o->pocv = (uint8_t)(p * corr / d6);
+    if (tx_am(mode)) o->pocv = (uint8_t)((unsigned)o->pocv * c[0x135 + gt] / 255u);   /* 20261228: AM - the APC target x the group's AM ratio (stock FUN_200626f4; SM "AM Ratio" = 2.5 W carrier) */
     if (p < d[6]) {
         if (p < d[5]) { unsigned q = (d[5] - d[0]) & 0xFFu; o->driv = (uint8_t)(((cs[1] - cs[0]) & 0xFFu) * ((p - d[0]) & 0xFFu) / (q ? q : 1u) + cs[0]); }
         else { unsigned q = (d[6] - d[5]) & 0xFFu; o->driv = (uint8_t)(((cs[2] - cs[1]) & 0xFFu) * ((p - d[5]) & 0xFFu) / (q ? q : 1u) + cs[1]); }
@@ -739,14 +747,38 @@ static void values(uint32_t hz, unsigned pct, unsigned vd, unsigned cap, int tx,
         o->trapv = (uint8_t)itp(((ifp_if(hz, rx_if_plan()) - IFP_IF_LOW) & 0xFFFFFu) >> 4, ax_trap, ys, 3, 0, 0);   /* 20261219v13: IF - 38.35 MHz of the plan the sub-CPU keeps for the stock frames */
     }
 }
-static unsigned po_mw(unsigned forl, int g)
+/* Armed path uses the mode latched at ARM. RX preparation must instead use
+ * the proposed mode: the previous key may have been AM or another mode. */
+static void values(uint32_t hz, unsigned pct, unsigned vd, unsigned cap, int tx, struct vals *o)
+{
+    values_mode(X.mode,hz,pct,vd,cap,tx,o);
+}
+/* 20261228 (GitHub issues 16 / 5; owner's radio, Siglent steady state: FORL ~0.75 x the Po points at the real 10 W on every band): the
+ * POWER BALANCE value of the frequency = the FORL at 100 % stored by the alignment's balance steps (SM p.24 steps 13-22 "HF 1.91M .. 28.5M
+ * Power 100 %", the 50M1 / 50M3, VHF, UHF balance steps): HF u16 at +0x152 + 2 x the sub-band of the +0x13E balance bytes (the same
+ * sub_hi / sub_i), 50M +0x166 x3, 144M +0x16C x3, 430M +0x172 x4 over the +0x148 / +0x14B / +0x14E frequency axes; 70M has none (0).
+ * ICOM's ROM default is point 6 everywhere (factor 1). Stock (decompiled main 1.40: the Po routine with FUN_200b57e8 / the 11-entry HF
+ * table at 0x202e097c, the group table at 0x20302e50) - RE facts, not code. */
+static unsigned po_ref(int g, uint32_t hz)
+{
+    uint16_t ys[4]; const uint16_t *ax; int n, b;
+    if (g == 0) { int k; for (k = 0; k < 10 && hz > sub_hi[k]; k++) { } return c16(C, 0x152 + 2 * sub_i[k]); }
+    if (g == 1) { ax = ax_g1; n = 3; b = 0x166; } else if (g == 3) { ax = ax_g3; n = 3; b = 0x16C; } else if (g == 4) { ax = ax_g4; n = 4; b = 0x172; } else return 0;
+    for (int k = 0; k < n; k++) ys[k] = (uint16_t)c16(C, b + 2 * k);
+    return itp(hz >> 16, ax, ys, n, 0, 0);
+}
+static unsigned po_mw(unsigned forl, int g)  /* the Po of FORL at the current frequency, as ICOM's meter: FORL x point 6 / balance(f), point 6 taken x19/20, capped 17.293 W */
 {
     static const uint16_t mw[7] = { 0, 100, 500, 1000, 2500, 5000, 10000 };
-    uint16_t xs[7]; xs[0] = 0;
+    uint16_t xs[7]; unsigned p6 = c16(C, 0x18 + 14 * g + 12), ref = g == BT(X.band, 5) ? po_ref(g, X.hz) : 0u, v;   /* (tbl4m: group 1's points on 4 m - no balance) */
+    xs[0] = 0;
     for (int k = 1; k < 7; k++) xs[k] = (uint16_t)c16(C, 0x18 + 14 * g + 2 * k);
-    return itp(forl, xs, mw, 7, 1, 0);
+    xs[6] = (uint16_t)(p6 * 19u / 20u);
+    if (ref >= 16u && p6) forl = forl * p6 / ref;
+    v = itp(forl, xs, mw, 7, 1, 0);
+    return v > 17293u ? 17293u : v;
 }
-static unsigned po_disp_mw(unsigned forl, int g, uint32_t hz) { unsigned mw = po_mw(forl, g); return (unsigned)((uint64_t)mw * po_k(hz, mw) / 1000u); }   /* 20261221: the meter's Po (po_k above; v98: the factor depends on the raw power too) */
+static unsigned po_disp_mw(unsigned forl, int g, uint32_t hz) { unsigned mw = po_mw(forl, g); if (!X.pocorr) return mw; return (unsigned)((uint64_t)mw * po_k(hz, mw) / 1000u); }   /* 20261221: the meter's Po (po_k above; v98: the factor depends on the raw power too) */
 static unsigned rho10(unsigned f, unsigned r, int g)
 {
     unsigned c0 = c16(C, 0xA5 + 8 * g), c1 = c16(C, 0xA7 + 8 * g), c2 = c16(C, 0xA9 + 8 * g), c3 = c16(C, 0xAB + 8 * g), thr, k256, v;
@@ -1018,6 +1050,7 @@ extern int rx_allowed(uint32_t w);
 extern uint32_t rx_refused_n;
 /* 20261218 (API 0.9 + 20261218, rtcore/txa.c): the transmit sample stream - while it is open a voice key-up takes the CPU's samples */
 int  txa_is_open(void); uint32_t txa_src_word(int fm); void txa_key(int on); int txa_done(void); void txa_pump(void); void txa_key_cap(void);
+int  txa_mix(void);                         /* 20261227: `tx play` - the stream into the microphone mix (DCR_PLAY R, word 58 byte 1; source 7E 02 00) */
 static uint8_t txa_src;                     /* 1 = this key-up's source is the stream (7E 02 01 / 02): back to 7E 02 00 at the un-key */
 /* 20261225 (issue 12): 7E 0E mm dd, CESSB (IF-DSP 27E src/cessb.inc): mm bit 0 on, dd the level. Voice USB / LSB with the microphone only -
  * never AM / FM, a data mode, the test tone or the CPU's transmit stream (the IF-DSP checks the same itself: dsp/CONTRACT.md 7.3) */
@@ -1224,7 +1257,11 @@ int owner_tx_profile(void)
 }
 static int owner_calibrated(void)
 {
-    return cal_from_eeprom() && memcmp(cal_get(),cal_rom(),CAL_SIZE)!=0;
+    /* Per-group fallback keeps other bands usable, but a substituted
+     * power table must not qualify this band for the owner's PA. */
+    int g=BT(band_of(vfo_tx_hz()),5);
+    return cal_from_eeprom() && g>=0 && g<5 && !cal_group_default(g) &&
+        !cal_bias_default(g) && memcmp(cal_get(),cal_rom(),CAL_SIZE)!=0;
 }
 static int owner_tx_path(void)
 {
@@ -1716,13 +1753,13 @@ static int key_up_a(void)
         X.w_tx3 = X.w_tx2 | W00_MOD;
         if ((X.code == 0x0Bu || X.code == 0x0Cu) && txt_kind && put(txt_w61())) return key_fail(O705_TXR_DSP, "word 61 (CTCSS / DCS) was not taken by the IF-DSP link");
         if (X.voice && !X.data) X.micg = micg_t[X.bt_key ? 1 : 0][mic_grp_code(X.code)];   /* 20261219v15: the slot of this key's mode and audio source */
-        X.w58 = 0x58000000u | (X.data ? (uint32_t)X.usbmod << 16 : X.voice ? mic_byte(X.micg) : 0u);     /* v15: byte 0 from MENU > Mic gain; byte 2 (USB MOD) 0,
+        X.w58 = 0x58000000u | (X.data ? (uint32_t)X.usbmod << 16 : X.voice ? mic_byte(X.micg) | (txa_mix() ? 0x8000u : 0u) : 0u);   /* (20261227: byte 1 0x80 = `tx play`) */     /* v15: byte 0 from MENU > Mic gain; byte 2 (USB MOD) 0,
                                                                      * bit 1 mutes it; M4 data modes: byte 2 = txusbmod (level / 100), byte 0 = 0 */
         if (X.voice && tone_req) {                           /* v17: `tx key <s> tone`: the test tone is the source from the start */
             X.tone_arm = 1;
             if (put(tone_req == 2 ? W7E_TWO : W7E_TONE)) { X.tone_arm = 0; return key_fail(O705_TXR_DSP, "word 7E 02 03 (test tone source) was not taken by the IF-DSP link"); }
             X.tone_arm = 0; X.tone = 1;
-        } else if (X.voice && txa_is_open()) {                     /* 20261218 (API 0.9 + 20261218): the CPU's transmit stream is the source */
+        } else if (X.voice && txa_is_open() && !txa_mix()) {                     /* 20261218 (API 0.9 + 20261218): the CPU's transmit stream is the source */
             uint32_t sw = txa_src_word(X.code == 0x0B || X.code == 0x0C);
             if (sw == 0xFFFFFFFFu) return key_fail(O705_TXR_STATE, "the FM-frequency transmit stream needs FM");
             txa_src = 1;
@@ -1914,7 +1951,7 @@ static int key_fin_a(void)                  /* 20261218v29: (from key_up, or onc
     if (X.hw != HW_KEYED) return 0;                                /* (an interlock already acted) */
     if (put(X.w_tx3)) return key_fail(O705_TXR_DSP, "key word (state 3) not taken");
     diag.mod=elapsed();
-    if (txa_src) txa_key(1);                                       /* 20261218: the stream from the CPU, from the modulation-on word */
+    if (txa_src || txa_mix()) txa_key(1);                                       /* 20261218: the stream from the CPU, from the modulation-on word */
     else txa_key_cap();                                            /* 20261225 (issue 7): the recorder takes DCX_REC while keyed (SSIF0, zeros on DCR_PLAY) */
 #if BI_OWNER_BENCH
     if (ov_claim && (!txa_src || !txa_streaming() || ov_bad))
@@ -1931,6 +1968,11 @@ static int key_fin_a(void)                  /* 20261218v29: (from key_up, or onc
         X.flags |= O705_TXF_PAPROT;
         log_printf("tx: PA protection: power %u %% -> %u %% at %u Hz (%s)", pmr_pct(X.hz, X.pct), pa_pct(X.hz, pmr_pct(X.hz, X.pct)), X.hz,
                    P.fold && P.fold < cap4m_pct(X.hz) ? "drain current fold" : "4 m cap 60..69.99 MHz: Id stays near the 50 MHz value");
+    }
+    if (!P.idle && !X.dac[DP][CH_FIDV] && !X.dac[DP][CH_DIDV]) {   /* 20261228 (issue 16): no PA gate bias = no RF; keyed anyway, said */
+        X.flags |= O705_TXF_NOBIAS;
+        log_printf("tx: NO RF %u Hz: no PA bias (FIDV / DIDV 0 / 0, cal group %d: ICOM's ROM default) - no RF output; see `tx cal`",
+                   X.hz, BT(band_of(X.hz), 5));
     }
     if (row24(X.hz) && (bias4m_on() || drv4m_fix || bias_ovr[2].on || tbl4m_on()))   /* 20261220v68 / v80 / v82 */
         log_printf("tx: 4 m: bias %s (FIDV %u DIDV %u), Po / power curve / drive bytes of group %d%s, drive +%u (DRIV %u)",
@@ -2624,7 +2666,7 @@ static int ub_prepare(void)
     C=cal_get();
     X.vd_f=0xffffu; X.vd_cut=(uint16_t)vd_thr(C[0x18E]);
     if (hold_alive(&why)<=0 || X.level>=2) return 0;
-    values(UB.hz,UB.pct,X.vd_f,0,0,&v);
+    values_mode(UB.mode,UB.hz,UB.pct,X.vd_f,0,0,&v);
     if (!v.pocv || !v.iccv || v.iccv==255 || !ub_same()) return 0;
     micbs_rx(1);
     if (!X.micbs_rx || !ub_same()) return 0;
@@ -2963,7 +3005,7 @@ int tx_setting(const char *kv, int put_, char *out, int cap)
         if (*s || v > 100u) return -O705_ERANGE;
         mic_set_cur(v);
         if (X.hw == HW_KEYED && X.voice && !X.data && !X.unkeying) {   /* while transmitting in a voice mode: the new word 58 now (M4: never in a data mode) */
-            uint32_t w = 0x58000000u | mic_byte(X.micg);
+            uint32_t w = 0x58000000u | mic_byte(X.micg) | (txa_mix() ? 0x8000u : 0u);
             if (w != X.w58 && !put(w)) X.w58 = w;
         }
         return 1;
@@ -3007,7 +3049,7 @@ int tx_setting(const char *kv, int put_, char *out, int cap)
         return 1;
     }
     if ((!strncmp(kv, "txcessbl", 8) && (kv[8] == '=' || !kv[8])) || (!strncmp(kv, "txcessb", 7) && (kv[7] == '=' || !kv[7]))) {
-        /* 20261225 (issue 12): txcessb = CESSB on (1) / off (0, default); txcessbl = its level 1..12 dB (default 6). RAM; the application stores
+        /* 20261225 (issue 12): txcessb = CESSB on (1) / off (0; default 1 since 20261227); txcessbl = its level 1..12 dB (default 6). RAM; the application stores
          * "cessb" / "cessblvl" (MENU > Receiver > CESSB / CESSB level). 7E 0E with every voice key-up and at once while keyed (the IF-DSP takes
          * on / off from the next key, the level at once) */
         int lv = kv[7] == 'l';
@@ -3018,6 +3060,15 @@ int tx_setting(const char *kv, int put_, char *out, int cap)
         if (*s || (lv ? (v < 1u || v > 12u) : v > 1u)) return -O705_ERANGE;
         if (lv) X.cessb_lvl = (uint8_t)v; else X.cessb = (uint8_t)v;
         if (X.hw == HW_KEYED && X.voice && !X.unkeying) (void)put(k7e0e());
+        return 1;
+    }
+    if (!strncmp(kv, "txpocorr", 8) && (kv[8] == '=' || !kv[8])) {
+        /* 20261228 (GitHub issue 16): txpocorr = the Po meter bench correction on (1) / off (0, default). RAM; the application stores "pocorr"
+         * (MENU > Meters > Po bench correction). Display only (po_disp_mw) */
+        const char *s = kv + 9;
+        if (!put_) { snprintf_(out, cap, "txpocorr=%u", X.pocorr); return 1; }
+        if (kv[8] != '=' || (s[0] != '0' && s[0] != '1') || s[1]) return -O705_ERANGE;
+        X.pocorr = (uint8_t)(s[0] - '0');
         return 1;
     }
     return 0;
@@ -3092,6 +3143,14 @@ static void mic_poll(void)
         }
 #endif
         struct o705_key e = { O705_KEY_MICPTT, (uint8_t)(m ? O705_KEY_PRESS : O705_KEY_RELEASE), 0 };
+#if BI_OWNER_BENCH
+        /* Report refusal on the press itself; never synthesize a TX event. */
+        if (m && !X.st && !X.enable && rx_running() && owner_tx_band(vfo_tx_hz())) {
+            int g=BT(band_of(vfo_tx_hz()),5);
+            if (!cal_from_eeprom() || cal_group_default(g)) e.rsv=O705_MIC_CAL;
+            else if (cal_bias_default(g)) e.rsv=O705_MIC_BIAS;
+        }
+#endif
         if (rt_event(O705_EV_KEY, &e, sizeof e)) X.mic_sent = m;
     }
     if (!m && X.st == 2 && X.keyed_by == KB_MIC && X.hw == HW_KEYED) unkey(0, "mic PTT released");
@@ -3295,7 +3354,7 @@ void tx_poll(void)
         ka_service();                       /* v25: the FD 31 keep-alive first, independent of the monitor and the scope */
         if (P.idw_req && !X.unkeying) { P.idw_req = 0; pa_fold(); if (X.hw != HW_KEYED) return; }   /* 20261221: the drain current guard */
         txa_pump();
-        if (txa_src && !X.unkeying && txa_done()) { unkey(0, 0); log_printf("tx: the transmit stream ended (eos): un-keyed"); return; }   /* 20261218: a burst ends by itself */
+        if ((txa_src || txa_mix()) && !X.unkeying && txa_done()) { unkey(0, 0); log_printf("tx: the transmit stream ended (eos): un-keyed"); return; }   /* 20261218: a burst ends by itself */
         if (X.btg_sent != 0xFFu && X.btg_sent != rx_bt_mic_db() && !X.unkeying && !put(W7E_BTG | rx_bt_mic_db())) X.btg_sent = (uint8_t)rx_bt_mic_db();   /* 20261216v07: MENU > Headset > Mic gain while keyed */
         mon_dump = 0;                       /* v25: keyed again: the last un-key's monitor lines are dropped (their words were reset) */
         if (X.scope_tx) drain_ka();         /* 20261216v01: frames waiting: read one at a time, keep-alive between (forwarded below) */
@@ -3414,6 +3473,15 @@ static int con_key(uint8_t mode, uint32_t secs, char *o, int cap)
     { const char *wn = txwarn(X.flags); return snprintf_(o, cap, "tx: ON %s %u Hz power %u %% for %u s (%s)%s%s", mode == TXMODE_TUNE ? "TUNE" : "mode", vfo_tx_hz(), K.pct,
                      secs, X.hw == HW_KEYED ? "keyed" : "?", wn[0] ? ", WARNING: " : "", wn); }   /* v19: warned, not refused */
 }
+/* 20261227 (rtcore/rec.c `tx play`): 0 = a play may key now, else the refusal text's length in o */
+int tx_play_ok(char *o, int cap)
+{
+    if (!X.enable) return snprintf_(o, cap, "tx: refused: TX enable is off (tx enable on)");
+    if (X.st == 2 || X.hw != HW_IDLE) return snprintf_(o, cap, "tx: refused: already transmitting (tx off first)");
+    if (K.mode != O705_MODE_USB && K.mode != O705_MODE_LSB) return snprintf_(o, cap, "tx: refused: tx play only in usb / lsb (tx mode usb|lsb)");
+    return 0;
+}
+int tx_play_key(uint32_t secs, char *o, int cap) { return con_key(K.mode, secs < 1u ? 1u : secs > 10u ? 10u : secs, o, cap); }   /* (the stream is open: key_up takes it) */
 static void con_off(const char *why)
 {
     struct o705_ptt q = { 0, 0, 0 }; int d = 0;
@@ -3441,7 +3509,11 @@ static int con_status(char *o, int cap)
                   X.st == 2 ? "ON" : X.st == 1 ? "ARMED" : "off", X.hw, X.enable ? "ON" : "off", X.rx_hz, X.rx_mode,
                   K.mode == TXMODE_TUNE ? "tune" : K.mode == O705_MODE_USB ? "usb" : K.mode == O705_MODE_LSB ? "lsb" : K.mode == O705_MODE_CW ? "cw" : K.mode == O705_MODE_AM ? "am" : "fm",
                   K.pct, K.last[0] ? K.last : "-", X.reason, rname(X.reason), X.why[0] ? " - " : "", X.why);
-    if (n < cap) n += snprintf_(o + n, cap - n, "tx: Po %u.%u W (raw %u.%u W x %u.%03u, 20261222v98 Siglent table), SWR %u.%02u, ALC %u, Id %u mA, Vd %u mV, THML %u (FORL %u REFL %u IDL %u)%s\n",
+    if (n < cap && !X.pocorr)   /* 20261228 (issue 16): the bench correction off (default) - the raw Po */
+        n += snprintf_(o + n, cap - n, "tx: Po %u.%u W (raw), SWR %u.%02u, ALC %u, Id %u mA, Vd %u mV, THML %u (FORL %u REFL %u IDL %u)%s\n",
+                       po_mw(X.forl, tgrp(X.band)) / 1000u, po_mw(X.forl, tgrp(X.band)) / 100u % 10u, swr100(rho) / 100u, swr100(rho) % 100u, X.alc, X.idl * 1000u / 780u,
+                       X.vdl * 1000u / 53u, X.thml, X.forl, X.refl, X.idl, X.st == 2 ? "" : " (last values)");
+    else if (n < cap) n += snprintf_(o + n, cap - n, "tx: Po %u.%u W (raw %u.%u W x %u.%03u, 20261222v98 Siglent table), SWR %u.%02u, ALC %u, Id %u mA, Vd %u mV, THML %u (FORL %u REFL %u IDL %u)%s\n",
                                 po_disp_mw(X.forl, tgrp(X.band), X.hz) / 1000u, po_disp_mw(X.forl, tgrp(X.band), X.hz) / 100u % 10u, po_mw(X.forl, tgrp(X.band)) / 1000u, po_mw(X.forl, tgrp(X.band)) / 100u % 10u,
                                 po_k(X.hz, po_mw(X.forl, tgrp(X.band))) / 1000u, po_k(X.hz, po_mw(X.forl, tgrp(X.band))) % 1000u, swr100(rho) / 100u, swr100(rho) % 100u, X.alc, X.idl * 1000u / 780u,
                                 X.vdl * 1000u / 53u, X.thml, X.forl, X.refl, X.idl, X.st == 2 ? "" : " (last values)");
@@ -3482,7 +3554,12 @@ int tx_console(const char *arg, char *o, int cap)
     w[i] = 0; p = arg + i; while (*p == ' ') p++;
     { const char *q = p; while (*q >= '0' && *q <= '9' && v < 100000u) v = v * 10u + (uint32_t)(*q++ - '0'); if (*q && *q != ' ') v = 0xFFFFFFFFu; if (q == p) v = 0xFFFFFFFFu; }
     if (!strcmp(w, "send")) return send_describe(o, cap);         /* 20261218v29: the SEND jack */
-    if (!strcmp(w, "pocorr")) return pocorr_describe(o, cap);     /* 20261222v94: the Po meter correction table and its coverage (read only) */
+    if (!strcmp(w, "pocorr")) {                                    /* 20261222v94: the Po meter correction table and its coverage; 20261228 (issue 16): on|off (txpocorr, default off) */
+        char t[16];
+        if (*p && strcmp(p, "on") && strcmp(p, "off")) return snprintf_(o, cap, "tx: usage: tx pocorr [on|off] (the Po meter bench correction, display only; now %s)", X.pocorr ? "on" : "off");
+        if (*p && tx_setting(!strcmp(p, "on") ? "txpocorr=1" : "txpocorr=0", 1, t, sizeof t) <= 0) return snprintf_(o, cap, "tx: Po meter correction not set");
+        return pocorr_describe(o, cap);
+    }
     if (!strcmp(w, "class")) {                                    /* 20261218v29: o705_tx_freq_class (api/o705api.h) of a frequency in Hz */
         uint32_t hz = 0; const char *q = p; int c;
         while (*q >= '0' && *q <= '9' && hz < 429496729u) hz = hz * 10u + (uint32_t)(*q++ - '0');
@@ -3539,6 +3616,7 @@ int tx_console(const char *arg, char *o, int cap)
         return snprintf_(o, cap, "tx: bias group %u: FIDV %u DIDV %u (RAM only, not written to the calibration block%s)", a[0], a[1], a[2],
                          X.hw == HW_KEYED && BT(X.band, 5) == (int)a[0] ? "; applied now" : "; from the next key-up");
     }
+    if (!strcmp(w, "play")) { int rec_txplay(const char *nm, char *o, int cap); return rec_txplay(p, o, cap); }   /* 20261227: rtcore/rec.c */
     if (!strcmp(w, "key")) {
         const char *r = p; int tone = 0, n;
         while (*r >= '0' && *r <= '9') r++;
@@ -3666,6 +3744,8 @@ int tx_console(const char *arg, char *o, int cap)
         const uint8_t *r = cal_rom(), *c = cal_get();
         int n = snprintf_(o, cap, "tx: calibration block %s (EEPROM 0x3FD00, read only); per group: Po points +0x1A.., power curve +0x5E.., drive bytes, ICCV\n",
                           cal_from_eeprom() ? "this radio's" : "NOT readable / not plausible - ICOM's ROM default in use");
+        for (int g = 0; g < 5 && n < cap; g++)                     /* 20261228 (issue 16): a group whose power table alone was replaced */
+            if (cal_group_default(g)) n += snprintf_(o + n, cap - n, "tx: group %d (%s): power table not plausible - ICOM's ROM default for it; bias / drive this radio's\n", g, gn[g]);
         for (int g = 0; g < 5 && n < cap; g++) {
             int same = 1;
             for (int k = 0; k < 12; k++) if (c[0x1A + 14 * g + k] != r[0x1A + 14 * g + k]) same = 0;
@@ -3676,9 +3756,10 @@ int tx_console(const char *arg, char *o, int cap)
             for (int k = 0; k < 7 && n < cap; k++) n += snprintf_(o + n, cap - n, " %u", c[0x5E + 8 * g + k]);
             n += snprintf_(o + n, cap - n, "%s, drive", same ? " (ROM default)" : "");
             for (int k = 0; k < dn[g] && k < 12 && n < cap; k++) n += snprintf_(o + n, cap - n, " %02x", c[df[g] + k]);
-            if (n < cap) n += snprintf_(o + n, cap - n, "%s%s, FIDV / DIDV %u / %u%s, ICCV %u\n", dn[g] > 12 ? " .." : "", cal_drive_default(g) ? " (ROM default: never aligned)" : " (aligned)",
-                                        c[0x124 + g], c[0x129 + g], cal_bias_default(g) ? " (ROM default: never aligned)" : " (aligned)", c[0x12E + g]);
+            if (n < cap) n += snprintf_(o + n, cap - n, "%s%s, FIDV / DIDV %u / %u%s, ICCV %u, AM ratio %u\n", dn[g] > 12 ? " .." : "", cal_drive_default(g) ? " (ROM default: never aligned)" : " (aligned)",
+                                        c[0x124 + g], c[0x129 + g], cal_bias_default(g) ? " (ROM default: never aligned)" : " (aligned)", c[0x12E + g], c[0x135 + g]);
         }
+        for (int k = 0; k < 20 && n < cap; k++) n += snprintf_(o + n, cap - n, "%s %u%s", !k ? "tx: Po balance (FORL at 100 %): HF" : k == 10 ? ", 50M" : k == 13 ? ", 144M" : k == 16 ? ", 430M" : "", c16(c, 0x152 + 2 * k), k == 19 ? "\n" : "");   /* 20261228 (issues 16 / 5): the Po meter divides by it */
         if (n < cap) n += snprintf_(o + n, cap - n, "tx: 4 m (60..74.8 MHz) uses FIDV / DIDV %u / %u (%s), Po / curve / drive of group %d%s, DRIV + %u (`tx bias4m`, `tx tbl4m`, `tx drv4m`)",
                                     bias4m_val(0x124), bias4m_val(0x129), bias4m_on() ? "group 1's: group 2's never aligned" : "group 2's",
                                     tbl4m_on() ? 1 : 2, tbl4m_on() ? " (group 2's never aligned)" : "", drv4m_fix);
@@ -3711,10 +3792,12 @@ int tx_console(const char *arg, char *o, int cap)
                          "tx tone on|off            the 1 kHz test tone while keyed\n"
                          "tx micgain <0..100> | bw 2100|2400 | blank auto|<ms> | gate on|off|<thr> | eq L M H|on|off\n"
                          "tx cessb on|off|<1..12>   CESSB (Controlled Envelope SSB, voice USB / LSB only; off by default) and its level in dB\n"
+                         "tx play <file.WAV>        a mono 16-bit WAV from \\OPEN705\\REC through the microphone chain (USB / LSB, the mic gain, limiter, CESSB; up to 10 s)\n"
                          "tx att <0..30>            debug: digital transmit attenuation in dB on top of everything (RAM, from the next key)\n"
                          "tx cal                    the calibration block's transmit bytes per group (EEPROM 0x3FD00, read only)\n"
                          "tx bias4m on|off          60..74.8 MHz: group 1's PA bias while group 2's was never aligned (RAM, on at power-on)\n"
                          "tx tbl4m on|off           60..74.8 MHz: group 1's Po points / power curve / drive bytes while group 2's were never aligned (RAM, on)\n"
+                         "tx pocorr [on|off]        Po meter bench table (one radio; off)\n"
                          "tx drv4m <0..100>         60..74.8 MHz: DRIV counts added (RAM, 0 at power-on)\n"
                          "tx bias [<g> <fidv> <didv>|<g> off]  PA / driver bias of group g by hand (RAM)\n"
                          "tx idle <1..10 s>         TUNE with no drive: the idling current Id (SM p.23)\n"
@@ -3722,7 +3805,7 @@ int tx_console(const char *arg, char *o, int cap)
                          "tx send                   the SEND jack: TRAS / SENI levels, sendout / sendin / TX delay, the last key-up (also `send`)\n"
                          "tx class <Hz>             the transmit class of a frequency: 0 amateur band, 1 outside (warning), 2 not possible (airband locked / no TX filter / out of range)\n"
                          "tx off | status | help");
-    return snprintf_(o, cap, "tx: usage: tx enable on|off | power <0..100> | micgain <0..100> | bw 2100|2400 | blank auto|<ms> | gate on|off|<thr> | eq L M H|on|off | cessb on|off|<1..12> | tone on|off | tune <s> | mode usb|lsb|cw|am|fm | key <s> [tone|twotone] | scope on|off|nodraw | att <0..30> | bias4m on|off | drv4m <0..100> | cal | off | status | help   (max 10 s; TX enable and every interlock apply)");
+    return snprintf_(o, cap, "tx: usage: tx enable on|off | power <0..100> | micgain <0..100> | bw 2100|2400 | blank auto|<ms> | gate on|off|<thr> | eq L M H|on|off | cessb on|off|<1..12> | tone on|off | tune <s> | mode usb|lsb|cw|am|fm | key <s> [tone|twotone] | play <file.WAV> | scope on|off|nodraw | att <0..30> | bias4m on|off | drv4m <0..100> | cal | off | status | help   (max 10 s; TX enable and every interlock apply)");
 }
 int tx_describe(char *o, int cap)
 {
@@ -3780,5 +3863,7 @@ int tx_micgain_civ(int set, unsigned v) { (void)set; (void)v; return -1; }
 int tx_sub_txbit(void) { return 0; }
 int tx_describe(char *o, int cap) { return snprintf_(o, cap, "tx: not in this build (TX_BUILD=0)"); }
 int tx_console(const char *arg, char *o, int cap) { (void)arg; return snprintf_(o, cap, "tx: not in this build (TX_BUILD=0)"); }
+int tx_play_ok(char *o, int cap) { return snprintf_(o, cap, "tx: not in this build (TX_BUILD=0)"); }
+int tx_play_key(uint32_t secs, char *o, int cap) { (void)secs; return snprintf_(o, cap, "tx: not in this build (TX_BUILD=0)"); }
 uint8_t tx_bl_level = 60;
 #endif

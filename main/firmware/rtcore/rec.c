@@ -26,7 +26,7 @@
  * Playback: a mono 16-bit PCM WAV at 8 / 12 / 16 / 24 / 48 kHz from \OPEN705\REC to the speaker / phones (apath_rx_play: the CPU audio
  * after the AF gate, before the AF level - the volume follows AF), the receiver muted meanwhile (apath_rx_mute, restored after), x 2
  * (the recording holds the receiver's nominal level 0.5 as int16 16384, the playback path plays int16 full scale at 0.5). Receive only:
- * a key-up stops it. NO transmission of a recording (TX safety, issue 7: not added).
+ * a key-up stops it. NO transmission of a recording (TX safety, issue 7: not added) - except the console test path `tx play` (20261227, below).
  * Settings (rtcore.c): rec=1|0, play=<name>|0, reclist=1 (rescan) - actions; recsplit=0|10|30|60, rectx=0|1 - stored; recstat, reclist,
  * recfile<n> = "<name>,<bytes>" - read only. Console `rec start|stop|stat|ls`, `play <name>|stop`. */
 #include "rt.h"
@@ -38,6 +38,8 @@
 void txa_cap(int on);                       /* rtcore/txa.c: SSIF0 for DCX_REC (the recorder) */
 int  apath_rec(int on);                     /* rtcore/apath.c: 7E 0C bit 1; returns 1 = the IF-DSP has it, 0 = not, -1 = not known yet */
 int  apath_rx_muted(void);
+int  txa_mix_open(int rate); int txa_mix(void); int txa_mix_write(const int16_t *s, int n); void txa_mix_eos(void); void txa_mix_cancel(void);   /* txa.c (20261227) */
+int  tx_play_ok(char *o, int cap); int tx_play_key(uint32_t secs, char *o, int cap);                                                                /* tx.c (20261227) */
 int  sd_free_kb(uint32_t *kb);
 int  eepcfg_get(struct o705_setting *s);
 void utc_civil(uint32_t unix_s, int *y, int *mo, int *d, int *h, int *mi, int *s);
@@ -56,7 +58,7 @@ enum { S_IDLE, S_REC, S_PLAY };
 static int16_t rq[RQ] __attribute__((section(".rings"), aligned(32)));
 static int16_t pb[1024] __attribute__((aligned(4)));
 static struct {
-    uint8_t st, want, stop, is_tx, tx_on, cap_asked, pmute;
+    uint8_t st, want, stop, is_tx, tx_on, cap_asked, pmute, ptx;     /* ptx: (20261227) `tx play` */
     uint16_t ncue, split, num;
     uint32_t h, t, base;                    /* ring: samples pushed / written for ever; the file's first sample */
     uint32_t ph, t0, tf, thdr, lost, files, pleft, prate, ppos, pn, pt0, tq, tw;
@@ -227,16 +229,27 @@ void rec_finish(void)
 }
 
 /* ---- playback ----------------------------------------------------------------------------------------------------------------- */
+static int wav_open(const char *nm);
 static int play_open(const char *nm)
+{
+    int r;
+    for (int i = 0; nm[i]; i++) if (nm[i] == '/' || nm[i] == '\\' || i > 40) return O705_EINVAL;   /* (a name in \OPEN705\REC only) */
+    if (R.st != S_IDLE || R.want) return O705_EBUSY;
+    if (!sd_mounted) return O705_ESTATE;
+    if (tx_rx_busy() || !rx_running()) return O705_ESTATE;
+    if ((r = wav_open(nm)) != O705_OK) return r;
+    R.pmute = (uint8_t)apath_rx_muted(); apath_rx_mute(1);
+    R.st = S_PLAY; R.why = "playing"; R.ptx = 0;
+    log_printf("rec: playing %s (%u Hz, %u s)", R.name, (unsigned)R.prate, (unsigned)(R.pleft / R.prate));
+    return O705_OK;
+}
+/* a mono 16-bit PCM WAV of \OPEN705\REC open at its data: R.f, R.prate, R.pleft, R.name; O705_ERANGE = no such file, EINVAL = not one */
+static int wav_open(const char *nm)
 {
     uint8_t b[256]; UINT got = 0;
     uint32_t o = 12, rate = 0, fsz;
     int found = 0;
     char p[64];
-    for (int i = 0; nm[i]; i++) if (nm[i] == '/' || nm[i] == '\\' || i > 40) return O705_EINVAL;   /* (a name in \OPEN705\REC only) */
-    if (R.st != S_IDLE || R.want) return O705_EBUSY;
-    if (!sd_mounted) return O705_ESTATE;
-    if (tx_rx_busy() || !rx_running()) return O705_ESTATE;
     snprintf_(p, sizeof p, DIR_ "/%s", nm);
     if (f_open(&R.f, p, FA_READ) != FR_OK) return O705_ERANGE;
     fsz = (uint32_t)f_size(&R.f);
@@ -258,9 +271,6 @@ static int play_open(const char *nm)
     if (f_lseek(&R.f, o) != FR_OK) goto bad;
     R.prate = rate; R.pn = R.ppos = 0; R.pt0 = ms_now(); R.tq = 0;
     snprintf_(R.name, sizeof R.name, "%s", nm);
-    R.pmute = (uint8_t)apath_rx_muted(); apath_rx_mute(1);
-    R.st = S_PLAY; R.why = "playing";
-    log_printf("rec: playing %s (%u Hz, %u s)", p, (unsigned)rate, (unsigned)(R.pleft / rate));
     return O705_OK;
 bad:
     f_close(&R.f);
@@ -269,11 +279,55 @@ bad:
 static void play_end(const char *why)
 {
     f_close(&R.f); apath_rx_mute(R.pmute);
-    R.st = S_IDLE; R.why = why;
+    R.st = S_IDLE; R.why = why; R.ptx = 0;
     log_printf("rec: playback %s", why);
+}
+/* ---- 20261227 (owner: CESSB measured with a recording): `tx play <name>` - the file into the IF-DSP's MICROPHONE MIX for one key
+ * (rtcore/txa.c txa_mix_open: DCR_PLAY R x word 58 byte 1 0x80 / 128 x the mic gain, the source 7E 02 00: the limiter, the SSB low pass
+ * and CESSB act on it as on the microphone; a full-scale sample = a microphone input of 0.5 FS, the mix's x 2.0 make-up not applied).
+ * USB / LSB only, the console's key (1..10 s: the file's length + 1 s; the end of the file un-keys, tx.c eos). Console only: no MENU, no
+ * application call, no setting (a test path; issue 7's "no transmission of a recording" stays for the recorder's own playback). */
+static void txplay_fill(void)
+{
+    for (int i = 0; i < 16; i++) {
+        if (R.ppos == R.pn) {
+            UINT got = 0; uint32_t n = R.pleft < 1024u ? R.pleft : 1024u;
+            if (!n || f_read(&R.f, pb, 2u * n, &got) != FR_OK || got < 2u) { R.pleft = 0; txa_mix_eos(); return; }
+            n = got / 2u; R.pleft -= n; R.pn = n; R.ppos = 0;
+        }
+        R.ppos += (uint32_t)txa_mix_write(pb + R.ppos, (int)(R.pn - R.ppos));
+        if (R.ppos < R.pn) return;                          /* (the ring is full) */
+    }
+}
+int rec_txplay(const char *nm, char *o, int cap)
+{
+    int r, n; uint32_t secs;
+    while (*nm == ' ') nm++;
+    if (!*nm) return snprintf_(o, cap, "tx: usage: tx play <file.WAV> (a mono 16-bit PCM WAV at 8 / 12 / 16 / 24 / 48 kHz in " DIR_ " through the microphone chain, 1..10 s)");
+    if ((n = tx_play_ok(o, cap))) return n;
+    for (int i = 0; nm[i]; i++) if (nm[i] == '/' || nm[i] == '\\' || i > 40) return snprintf_(o, cap, "tx: play: a file name in " DIR_ " only");
+    if (R.st != S_IDLE || R.want) return snprintf_(o, cap, "tx: refused: the recorder is recording or playing (rec stop / play stop)");
+    if (!sd_mounted) return snprintf_(o, cap, "tx: refused: no SD card");
+    if ((r = wav_open(nm)) != O705_OK)
+        return snprintf_(o, cap, "tx: play %s: %s", nm, r == O705_ERANGE ? "no such file in \\OPEN705\\REC" : "not a mono 16-bit PCM WAV at 8 / 12 / 16 / 24 / 48 kHz");
+    if (txa_mix_open((int)R.prate) != O705_OK) { f_close(&R.f); return snprintf_(o, cap, "tx: refused: the transmit stream is in use"); }
+    secs = (R.pleft + R.prate - 1u) / R.prate + 1u;
+    R.pmute = (uint8_t)apath_rx_muted(); R.ptx = 1; R.st = S_PLAY; R.why = "tx play"; R.pn = R.ppos = 0; R.pt0 = ms_now(); R.tq = 0;
+    txplay_fill();
+    n = tx_play_key(secs, o, cap);
+    if (!tx_rx_busy()) { txa_mix_cancel(); play_end("tx play: not keyed"); return n; }
+    log_printf("rec: tx play %s (%u Hz) into the microphone mix", R.name, (unsigned)R.prate);
+    if (n < cap) n += snprintf_(o + n, cap - n, ", %s %u Hz into the microphone mix (DCR_PLAY R, word 58 byte 1 0x80, source 7E 02 00)%s", R.name, (unsigned)R.prate,
+                                secs > 10u ? "; cut at 10 s" : "");
+    return n;
 }
 static void play_run(void)
 {
+    if (R.ptx) {                                            /* (tx play) the ring kept full while keyed; the un-key closes the stream */
+        if (!txa_mix()) { play_end(R.pleft ? "tx play: un-keyed before the end" : "tx play: done"); return; }
+        txplay_fill();
+        return;
+    }
     if (tx_rx_busy()) { play_end("stopped: transmitting"); return; }
     if (R.ppos == R.pn) {
         UINT got = 0; uint32_t n = R.pleft < 1024u ? R.pleft : 1024u;

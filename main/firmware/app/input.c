@@ -446,6 +446,15 @@ void ui_key_event(const struct o705_key *k)
         fresh = 1;
         return;
     }
+#if BI_OWNER_BENCH
+    if (k->code==O705_KEY_MICPTT && k->action==O705_KEY_PRESS &&
+        (k->rsv==O705_MIC_CAL || k->rsv==O705_MIC_BIAS)) {
+        if (k->rsv==O705_MIC_CAL) rad_say(bi_zh?"校准错误  禁发":"TX blocked: calibration");
+        else rad_say(bi_zh?"无偏置  禁发":"TX blocked: no PA bias");
+        fresh=1;
+        return;
+    }
+#endif
     if (k->code == O705_KEY_MICPTT) { if (k->action != O705_KEY_HOLD) rad_mic_ptt(k->action == O705_KEY_PRESS); fresh = 1; return; }   /* v12 */
     if (k->code == O705_KEY_BTPTT) { if (k->action != O705_KEY_HOLD) rad_hs_ptt(k->action == O705_KEY_PRESS); fresh = 1; return; }   /* 20261216v05: the Bluetooth headset PTT */
     if (k->code == O705_KEY_SEND) { if (k->action != O705_KEY_HOLD) rad_send_ptt(k->action == O705_KEY_PRESS); fresh = 1; return; }   /* 20261218v29: the SEND jack input */

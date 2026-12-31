@@ -324,7 +324,7 @@ def t_scope_chips():
 
 @test
 def t_cw_practice():
-    """SET_CW (o705_cw, 0x0120) through the aux ring: ACK OK for a valid keyer; EINVAL for every field out of range (mode 4, wpm 4 /
+    """SET_CW (o705_cw, 0x0120) through the aux ring: ACK OK for a valid keyer; EINVAL for every field out of range (mode 5 (4 = ultimatic since PR #2), wpm 4 /
     51, weight 24, ratio 46, debounce 11, practice 2, level 101, pitch 299 / 901, reverse / dot_mem / dash_mem 2); practice on: the KEY jack's tip (AN4)
     closed -> the side tone (word 44 tt 00 00: the beep oscillator, or word 00 bit 21 when the IF-DSP has its own) on and off
     with the keyer, EV_CW in the application (cw_key_down, "TX disabled - practice" on the message line); practice off -> no more
@@ -332,7 +332,7 @@ def t_cw_practice():
     s = U.session(settle=0.5); bad = []; b = s.board; p = Port(s); res = {}
     b.adc.an[4] = b.adc.an[5] = 1023                                # KEY jack: nothing plugged (pull-ups)
     s.run_for(0.2)
-    for what, kw in (("mode 4", dict(mode=4)), ("wpm 4", dict(wpm=4)), ("wpm 51", dict(wpm=51)), ("weight 24", dict(weight=24)), ("ratio 46", dict(ratio=46)),
+    for what, kw in (("mode 5", dict(mode=5)), ("wpm 4", dict(wpm=4)), ("wpm 51", dict(wpm=51)), ("weight 24", dict(weight=24)), ("ratio 46", dict(ratio=46)),
                      ("debounce 11", dict(debounce=11)), ("practice 2", dict(practice=2)), ("level 101", dict(level=101)), ("pitch 299", dict(pitch=299)),
                      ("pitch 901", dict(pitch=901)), ("reverse 2", dict(reverse=2)), ("dot_mem 2", dict(dot_mem=2)), ("dash_mem 2", dict(dash_mem=2))):
         st, d, ans = p.call(SET_CW, cw(**dict(dict(practice=0), **kw)))      # (practice off: a wrongly taken one changes nothing)

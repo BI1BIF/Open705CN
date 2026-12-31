@@ -74,7 +74,7 @@ void app_splash(const char *step)
 {
     static int drawn;
 #if BI_OWNER
-    static const char fwline[] = "Open705CN   beta v1.11.53";
+    static const char fwline[] = "Open705CN   beta v1.11.54";
 #else
     static const char fwline[] = "firmware fw " FW_VERSION " " FW_BUILD_ID;
 #endif

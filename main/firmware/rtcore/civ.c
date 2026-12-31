@@ -266,11 +266,11 @@ static int set05(struct ext_sess *s, unsigned item, const uint8_t *d, int dn, ui
         if (!dn) { x = akey("cwratio"); if (x < 28 || x > 45) return -1; o[0] = bcd((unsigned)x); return 1; }
         if (dn != 1 || (v = unbcd(d[0])) < 28 || v > 45) return -1;
         return akey_put(s, "cwratio", v) ? -1 : 0;
-    case 255:                                                                         /* Key Type 00 Straight, 01 Bug, 02 Paddle (iambic A / B) */
+    case 255:                                                                         /* Key Type 00 Straight, 01 Bug, 02 Paddle (iambic A / B, ultimatic) */
         x = akey("cwmode");
-        if (!dn) { if (x < 0 || x > 3) return -1; o[0] = (uint8_t)(x >= 2 ? 2 : x); return 1; }
+        if (!dn) { if (x < 0 || x > 4) return -1; o[0] = (uint8_t)(x >= 2 ? 2 : x); return 1; }
         if (dn != 1 || d[0] > 2) return -1;
-        if (d[0] == 2 && (x == 2 || x == 3)) return ctrl(s) ? 0 : -1;               /* (a paddle already: the iambic mode stays) */
+        if (d[0] == 2 && x >= 2 && x <= 4) return ctrl(s) ? 0 : -1;               /* (a paddle already: iambic A / B or ultimatic stays) */
         return akey_put(s, "cwmode", d[0] == 2 ? 3 : d[0]) ? -1 : 0;
     case 116:                                                                         /* MOD Input > USB MOD Level 0000..0255 = txusbmod 0..100 % (RAM in open705) */
         if (!dn) { x = lvl_of(rkey_int("txusbmod")); if (x < 0) return -1; bcd4(o, (unsigned)x); return 2; }

@@ -1099,13 +1099,13 @@ int mb_dcdc_ok(uint32_t w) { return w == 0xA7000000u || w == 0xA7AA0000u || w ==
 int mb_fpga_sets_adc(void)
 {
     uint32_t c = mb_fpga_crc();
-    return mb_fpga_src() && (c == 0x694B048Fu || c == 0xB8AD1A72u || c == 0x047E888Du || c == 0x618AF177u || c == 0x1B367EA5u || c == 0xDE6D816Bu || c == 0x9565D86Du || c == 0xF2AFB903u);
+    return mb_fpga_src() && (c == 0x694B048Fu || c == 0xB8AD1A72u || c == 0x047E888Du || c == 0x618AF177u || c == 0x1B367EA5u || c == 0xDE6D816Bu || c == 0x9565D86Du || c == 0xEAE5BDD5u);
 }
 /* the A7 word the running own image starts with: OWN18 / OWN18T / OWN19T a7553815 (clocks from reset), older own images a7553615 */
 uint32_t mb_dcdc_default(void)
 {
     uint32_t c = mb_fpga_crc();
-    return c == 0x047E888Du || c == 0x618AF177u || c == 0x1B367EA5u || c == 0xDE6D816Bu || c == 0x9565D86Du || c == 0xF2AFB903u ? 0xA7553815u : 0xA7553615u;
+    return c == 0x047E888Du || c == 0x618AF177u || c == 0x1B367EA5u || c == 0xDE6D816Bu || c == 0x9565D86Du || c == 0xEAE5BDD5u ? 0xA7553815u : 0xA7553615u;
 }
 int mb_dcdc_send(uint32_t w)
 {

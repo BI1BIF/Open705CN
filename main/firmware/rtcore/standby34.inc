@@ -79,7 +79,7 @@ static void standby34_poll(void)
         return;
     }
     struct vals v;
-    values(hz,pct,X.vd_f,0,0,&v);
+    values_mode(mode,hz,pct,X.vd_f,0,0,&v);
     if (rechecking) {
         if (v.pocv!=pre_poc || v.iccv!=pre_icc || mic_raw || mic_st ||
             !X.micbs_rx || !owner_tx_path() || !local_target() ||

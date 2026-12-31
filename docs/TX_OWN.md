@@ -838,7 +838,7 @@ serve 50 and 70 MHz) - an equal idling current at 70 MHz means the 50M values. T
 
 ## 12. 20261225v50 (GitHub issue 12): IF-DSP 27E - CESSB, Controlled Envelope SSB
 
-Off by default, can be switched on: MENU > Receiver > CESSB (stored as `cessb`) and CESSB level (`cessblvl`, 1..12 dB, default 6),
+On by default since 20261227v02 (12.4), can be switched off: MENU > Receiver > CESSB (stored as `cessb`) and CESSB level (`cessblvl`, 1..12 dB, default 6),
 right after TX bandwidth; the RT-core's `txcessb` / `txcessbl` (RAM), console `tx cessb on|off|<1..12>`. Voice USB / LSB with the
 microphone only.
 
@@ -882,3 +882,38 @@ gets the headroom back without clipping: the complex envelope after the Hilbert 
 - Radio verification (the owner's procedure, NOT done yet): first into the 50 W 30 dB pad and the Siglent at minimum power with
   `tx enable` on - two-tone and recorded speech, peak against average, the spectrum mask against CESSB off at the same PEP; then the
   talk-power gain at 5 W battery and 10 W DC; only then a supervised on-air comparison.
+
+### 12.4 Radio measurements and the default (20261227v02)
+
+The owner asked whether CESSB should be the SSB modulator. It is the same modulator with one more stage: off = that stage bypassed (3
+instructions a frame), so there are not two to keep. Data modes (USB-D / LSB-D, the CPU's transmit stream: FT8, FreeDV) and AM / FM / CW
+never go through it. Since 20261227v02 CESSB is ON by default at 6 dB (txcessb 1, MENU > Receiver > CESSB; can be switched off); 12 dB
+stays a choice.
+
+Measured with `tx play` (20261227v01: a WAV through the microphone chain, docs/API.md): hts1a speech x 3 (9 s) at -26 dBFS RMS, mic gain
+100 % = the model's -20 dBFS at the codec with mic gain 25 %; 14.200 MHz USB, TX bandwidth 2400 Hz, 50 dB pad -> Siglent SVA1032X.
+Mean power: zero span, RBW 30 kHz, sample detector, 6 s; spectrum: +-10 kHz, RBW 100 Hz, max hold (positive peak) over 7 s.
+
+| power | CESSB | mean | gain | PEP (sampled) | peak beyond +3.5 kHz | peak in the opposite side band |
+|---|---|---|---|---|---|---|
+| 5 % | off | 11.8 dBm | - | 24.6 dBm | -51.8 / -49.4 dBc | -40.0 / -39.2 dBc |
+| 5 % | 6 dB | 14.5 dBm | +2.7 dB | 27.2 dBm | -50.9 dBc | -41.7 dBc |
+| 5 % | 12 dB | 16.6 dBm | +4.9 dB | 26.3 dBm | -47.4 dBc | -39.0 dBc |
+| 50 % | off | 22.5 dBm | - | 37.1 dBm | -43.6 dBc | -36.9 dBc |
+| 50 % | 6 dB | 24.6 dBm | +2.1 dB | 36.4 dBm | -43.8 dBc | -37.3 dBc |
+| 50 % | 12 dB | 26.9 dBm | +4.4 dB | 36.6 dBm | -45.5 dBc | -35.6 dBc |
+| 100 % | off | 24.9 dBm | - | 39.4 dBm (8.7 W) | -49.6 dBc | -40.8 dBc |
+| 100 % | 6 dB | 27.8 dBm | +2.9 dB | 39.7 dBm (9.3 W) | -46.7 dBc | -40.7 dBc |
+| 100 % | 12 dB | 29.9 dBm | +5.0 dB | 39.9 dBm (9.7 W) | -43.0 dBc | -38.8 dBc |
+
+(dBc = re the highest in-band bin of the same max-hold trace; the analyser's floor is -40 dBm referred to the radio's output, so the
+5 % rows beyond +3.5 kHz are within 12..16 dB of it.) Repeatable: E80 (largest reduction) -4.16 / -10.14 dB in both series; the
+microphone-level variant -32 dBFS gave +2.4 / +3.7 dB.
+
+- Talk power: +2.5 dB at 6 dB (x 1.8), +4.8 dB at 12 dB (x 3.0), the PEP unchanged.
+- Splatter: at 5 / 50 % none added within the measurement; at 100 % +2.9 dB (6 dB) and +6.6 dB (12 dB) on the highest bin beyond
+  +3.5 kHz, still -46.7 / -43.0 dBc. The opposite side band does not change.
+- Against the model (+5.25 / +8.15 dB): the model's default chain stays 1.54 dB under the ceiling (PEP -1.54 dB), CESSB drives it to the
+  ceiling; on the radio the PEP of both is the same, which leaves +3.7 / +6.6 dB to compare. The remaining 1.2..1.8 dB is not explained;
+  the sampled detector (751 points over 6 s) is the first suspect. The radio's bandwidth word 7E 06 82 18 does not change the model's
+  numbers (checked 20261227).

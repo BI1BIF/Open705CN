@@ -19,7 +19,7 @@
  *   bthstot=10..600  the hard time-out of a headset key in s (default 180; the shorter of it and txtimeout applies)
  *   bthsidle=0..60   audio link (SCO) off after this many s without activity (default 0 = never)
  *   actions (not stored): bthsscan=1 (search), bthspick=<n> (pair + connect search result n), bthsconn=1 (connect the paired / last
- *   headset), bthsdisc=1 (disconnect); read only: bthsstat, bthsscan (busy / count / why), bthsscan<n> ("name,address")
+ *   headset), bthsdisc=1 (disconnect); 20261224: btdisc=1|0 (MENU > Bluetooth > Pairing: the 120 s pairing window, as `bt discoverable`); read only: bthsstat, bthsscan (busy / count / why), bthsscan<n> ("name,address")
  * A SETTINGS_PUT of one of them is checked here (bad value: ERANGE, nothing stored), stored, loaded again and applied at once
  * (btsvc_apply). */
 #include "rt.h"
@@ -66,6 +66,7 @@ int btcfg_check(const char *kv)
     if (keyis(kv, "bthstot", &v)) return num(v, 10, 600) >= 0 ? 1 : -O705_ERANGE;
     if (keyis(kv, "bthsidle", &v)) return num(v, 0, 60) >= 0 ? 1 : -O705_ERANGE;
     if (keyis(kv, "bthsscan", &v) || keyis(kv, "bthsconn", &v) || keyis(kv, "bthsdisc", &v)) return streq(v, "1") ? 2 : -O705_ERANGE;   /* actions */
+    if (keyis(kv, "btdisc", &v)) return streq(v, "1") || streq(v, "0") ? 2 : -O705_ERANGE;   /* 20261224: MENU > Bluetooth > Pairing (action, RAM only) */
     if (keyis(kv, "bthspick", &v)) return num(v, 0, 9) >= 0 ? 2 : -O705_ERANGE;
     if (keyis(kv, "bthsstat", &v) || (kv[2] == 'h' && kv[3] == 's' && kv[4] == 's' && kv[5] == 'c' && kv[6] == 'a' && kv[7] == 'n')) return -O705_EDENIED;
     return 0;

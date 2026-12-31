@@ -6,6 +6,8 @@
 # 20261225 (phase 2): + the V2 receiver / transmitter (rade_rx_v2.c, rade_tx_v2.c, rade_v2_ofdm.c, rade_sync.c) and the mini-FARGAN
 # (main/rade/mini). rade_c's V2 receiver / transmitter take their weights from the compiled-in tables radedecv2_arrays / radesync_arrays /
 # radeencv2_arrays; with -D they read through pointers the caller sets (port/rade_rt.c o705_*_w) - upstream's files stay unchanged.
+# 20261229 (issue #6, rade_c 5f4b682): upstream's block band-pass is compiled as rade_bpf_process_c (the reference); rade_bpf_process is
+# port/rade_bpf_neon.c, the same filter with its FIR loop in NEON (GCC does not vectorise float for ARMv7 NEON under these flags).
 RADE_DIR   := ../rade
 C2P        := ../codec2/port
 RADE_WDEFS := -Dradedecv2_arrays='(*o705_radedecv2_w)' -Dradesync_arrays='(*o705_radesync_w)' -Dradeencv2_arrays='(*o705_radeencv2_w)'
@@ -20,9 +22,9 @@ RADE_SRCS  := $(addprefix $(RADE_DIR)/rade_c/src/,rade_acq.c rade_bpf.c rade_dec
               $(addprefix $(RADE_DIR)/opus/celt/,celt_lpc.c entcode.c kiss_fft.c mathops.c pitch.c) \
               $(addprefix $(RADE_DIR)/gen/,fargan_shapes.c pitchdnn_shapes.c radedec_shapes.c radeenc_shapes.c radedec_v2_shapes.c radeenc_v2_shapes.c radesync_shapes.c) \
               $(RADE_DIR)/mini/fargan_mini.c $(RADE_DIR)/mini/fargan_mini_blob.S \
-              $(RADE_DIR)/port/rade_rt.c $(C2P)/c2_port.c $(sort $(wildcard $(C2P)/libm/*.c)) \
+              $(RADE_DIR)/port/rade_rt.c $(RADE_DIR)/port/rade_bpf_neon.c $(C2P)/c2_port.c $(sort $(wildcard $(C2P)/libm/*.c)) \
               $(addprefix $(C2P)/glibc/,s_sinf.c s_cosf.c s_sincosf_data.c e_exp10f.c e_log10f.c e_atan2f.c s_atanf.c e_acosf.c)
-RADE_FILEFLAGS = $(if $(findstring port/libm/,$<),-I$(C2P)/libm) \
+RADE_FILEFLAGS = $(if $(findstring port/libm/,$<),-I$(C2P)/libm) $(if $(findstring rade_c/src/rade_bpf.c,$<),-Drade_bpf_process=rade_bpf_process_c) \
                  $(if $(findstring port/glibc/,$<),-include $(C2P)/glibc/glibc_shim.h -I$(C2P)/glibc/inc -I$(C2P)/glibc)
 # 20261225 (phase 2): the product's RADE V2 (module RADE, main/modules/rade): the V2 receiver / transmitter, the mini-FARGAN, the LPCNet
 # feature analysis with its pitch DNN, the network layers; no V1, no full FARGAN, no shape tables beyond the init functions they carry
@@ -31,5 +33,5 @@ RADE2_SRCS := $(addprefix $(RADE_DIR)/rade_c/src/,rade_bpf.c rade_dec_v2.c rade_
               $(addprefix $(RADE_DIR)/opus/celt/,celt_lpc.c entcode.c kiss_fft.c mathops.c pitch.c) \
               $(addprefix $(RADE_DIR)/gen/,pitchdnn_shapes.c radedec_v2_shapes.c radeenc_v2_shapes.c radesync_shapes.c) \
               $(RADE_DIR)/mini/fargan_mini.c $(RADE_DIR)/mini/fargan_mini_blob.S \
-              $(RADE_DIR)/port/rade_rt.c $(C2P)/c2_port.c $(sort $(wildcard $(C2P)/libm/*.c)) \
+              $(RADE_DIR)/port/rade_rt.c $(RADE_DIR)/port/rade_bpf_neon.c $(C2P)/c2_port.c $(sort $(wildcard $(C2P)/libm/*.c)) \
               $(addprefix $(C2P)/glibc/,s_sinf.c s_cosf.c s_sincosf_data.c e_exp10f.c e_log10f.c e_atan2f.c s_atanf.c e_acosf.c)

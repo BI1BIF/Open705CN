@@ -20,7 +20,7 @@ static void trial31_start(int ok)
     trial31_phase=9;
     if (!ok || boot_cache!=boot_bank_base || bl_family!='J' || trial31.stage!=3 ||
         !trial31.epoch || trial31.slot!=boot_cache[9] ||
-        memcmp(boot_cache+36,"v1.11.53",9) ||
+        memcmp(boot_cache+36,"v1.11.54",9) ||
         !memcmp(trial31.token,(uint8_t[16]){0},16) ||
         crc32_upd(0,&trial31,128)!=trial31.crc || *(volatile uint32_t*)0x20004080u) return;
     sha256_init(&trial31_hash);trial31_phase=1;

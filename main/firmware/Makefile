@@ -191,8 +191,11 @@ $(B)/bi_ink.h: app/bi_font.inc ../../tools/pack_ink.py
 	@mkdir -p $(B)
 	@python3 ../../tools/pack_ink.py $< > $@.tmp && mv $@.tmp $@
 $(B)/bi.o: $(B)/bi_ink.h app/bi_atv.inc app/bi_sub.inc app/bi_pbt.inc app/bi_plan.inc app/bi_smeter.inc app/bi_scope.inc app/bi_sheets.inc app/bi_status.inc app/bi_icons48.inc app/bi_masks48.inc
+# Main-loop display only. Same softfp ABI as the digi / DVB-S foreground.
+$(B)/atv625.o: CFLAGS += -mfpu=neon-vfpv3 -mfloat-abi=softfp
+$(B)/atv625.o: rtcore/atv_pixels.inc
 # J140 .50: receive-only ATV field processing runs in the foreground.
-THUMB_SRCS := atv625.c persist.c ntp.c rbn.c ota.c mod.c imgsave.c fmt.c font.c bi_health.c bi_backup.c bi_trust.c ff.c eepcfg.c wlancfg.c btcfg.c sdput.c wlan_inc.c bt_inc.c gps_inc.c utc.c bi_ota.c bi_prefs.c bi.c lay.c input.c view.c ameter.c aprs.c aprsview.c dgview.c gnssview.c map.c home.c motion.c xvtr.c idle.c cwview.c timesync.c datvview.c fdview.c menu.c console.c civ.c wlansvc.c btsvc.c spot.c vfo.c pmr.c memch.c fmrep.c rec.c recui.c radio.c mickey.c
+THUMB_SRCS := cal.c journal.c images.c meter.c aa.c vplay.c accel.c atv625.c persist.c ntp.c rbn.c ota.c mod.c imgsave.c fmt.c font.c bi_health.c bi_backup.c bi_trust.c ff.c eepcfg.c wlancfg.c btcfg.c sdput.c wlan_inc.c bt_inc.c gps_inc.c utc.c bi_ota.c bi_prefs.c bi.c lay.c input.c view.c ameter.c aprs.c aprsview.c dgview.c gnssview.c map.c home.c motion.c xvtr.c idle.c cwview.c timesync.c datvview.c fdview.c menu.c console.c civ.c wlansvc.c btsvc.c spot.c vfo.c pmr.c memch.c fmrep.c rec.c recui.c radio.c mickey.c
 $(B)/%.o: %.c $(wildcard *.h rtcore/*.h app/*.h api/*.h ../drivers/*.h ../common/*.h)
 	@mkdir -p $(B)
 	@echo CC $< $(if $(filter $(notdir $<),$(THUMB_SRCS)),"(thumb)"); $(CROSS)gcc $(CFLAGS) $(if $(filter $(notdir $<),$(THUMB_SRCS)),-mthumb) $(if $(findstring fatfs,$<),-Wno-unused-parameter) -c $< -o $@

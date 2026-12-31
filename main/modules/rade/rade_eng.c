@@ -276,4 +276,4 @@ static const struct fdv_exports X = {
     e_stats, c2p_heap_init, c2p_heap_stats, c2p_set_fail_hook, c2p_assert_fail,
 };
 static int init(const struct o705_modapi *api) { o705_api = api; return api->minor >= 1u ? 0 : -1; }
-O705_MODULE("RADE", "rade_c-9d7a950-v2m1", init, 0, &X, FDV_EXPORTS_VER, 0, O705_MOD_F_FPU);
+O705_MODULE("RADE", "rade_c-5f4b682-v2m2", init, 0, &X, FDV_EXPORTS_VER, 0, O705_MOD_F_FPU);

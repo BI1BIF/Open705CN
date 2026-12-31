@@ -10,7 +10,7 @@
  * rtcore/iq.c (the same SSIF3 / DCX_FMT) do not.
  *
  * This file: SSIF5 (line A, DMA channel 12, DMARS F6) and SSIF3 (line B, DMA channel 8, DMARS EE) as slaves of the SSIF0 clock
- * pins, each with the ping-pong DMA of rtcore/iq.c (two register sets, a set = 4800 words = 50 ms, the next one re-armed by the
+ * pins, each with the ping-pong DMA of rtcore/iq.c (two register sets, a set = 4800 words = 50 ms or 1920 words = 20 ms in ATV, the next one re-armed by the
  * main loop) into its own ring of 16 sets at O705_IQW_AREA. A line carries 96 000 words/s in every mode - the same load a line as
  * the 12 kS/s stream.
  *
@@ -59,7 +59,7 @@ static const struct line { uint8_t ssif, ch, rid, stb, port; uint16_t pin, pfc, 
 #define CR_IDLE     0x00330030u                     /* slave, SWL 32, DWL 32 */
 #define CR_RUN      0x0C330031u
 
-#define SETW        O705_IQW_SET_WORDS
+#define SETW        (W.luma ? 1920u : O705_IQW_SET_WORDS) /* TV 20 ms, normal IQ 50 ms */
 #define SET_BYTES   (SETW * 4u)
 #define RINGW       (O705_IQW_SETS * SETW)          /* words of one line's ring */
 #define HOLD_SETS   (O705_IQW_SETS - 2u)            /* the DMA writes set g and has g + 1 queued */
@@ -94,13 +94,14 @@ void iqw_init(void)
 {
     struct o705_iqwring *r = ring();
     memset(r, 0, sizeof *r);
-    r->magic = O705_IQW_MAGIC; r->set_words = SETW; r->n_sets = O705_IQW_SETS;
+    r->magic = O705_IQW_MAGIC; r->set_words = O705_IQW_SET_WORDS; r->n_sets = O705_IQW_SETS;
     memset(&W, 0, sizeof W);
     W.why = "never opened";
 }
 static void hdr_update(void)
 {
     struct o705_iqwring *r = ring();
+    r->set_words = SETW;
     r->mode = W.mode; r->lines = W.nl; r->bits = W.mode == 3 ? 8u : 16u; r->rate = W.mode ? 48000u << W.mode : 0u;
     r->state = W.state; r->frames = W.frames; r->lost = W.lost; r->gain = W.gain;
 }

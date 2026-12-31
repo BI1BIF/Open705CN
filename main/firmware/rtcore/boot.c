@@ -60,7 +60,7 @@ static int identify_cache(void)
         h[36] != 'v' || h[47] || strncmp((const char *)h + 52, FW_VERSION, 16) ||
         ((const uint32_t *)h)[63] != crc32_upd(0, h, 252)) return 0;
 #if BI_OWNER
-    if (offset && (memcmp(h+36,"v1.11.53",9) || memcmp(h+164,(uint8_t[88]){0},88))) return 0;
+    if (offset && (memcmp(h+36,"v1.11.54",9) || memcmp(h+164,(uint8_t[88]){0},88))) return 0;
     boot_bank_base = h-offset;
 #endif
     boot_cache = h;

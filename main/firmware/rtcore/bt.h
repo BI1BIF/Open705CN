@@ -58,7 +58,10 @@ int  bti_req_done(void);        /* 1 = the awaited reply came (bti_reply_*), 0 =
 const uint8_t *bti_reply(int *n);
 int  bti_radio(void);           /* 1 = radio enabled (01 01 answered) */
 void bti_radio_set(int on);     /* the service saw 01 answered: radio on / off (off: pairing reception off too) */
+void bti_disc_set(int on);      /* 20261224: the state just requested with 28 (stock never reads the answer's byte) */
 int  bti_discoverable(void);    /* the last 28 answer */
+void bti_mon(int on);           /* 20261224: the frame trace into the log */
+int  bti_raw(const uint8_t *p, int n);   /* 20261224: one raw request (cmd, payload), no reply awaited: 0 sent */
 int  bti_datalink(void);        /* 1 = the SPP data link is up (event 1F, not yet 20) */
 int  bti_auth(uint8_t *type);   /* 1 = an auth request (06) is waiting: *type 0 PIN, 1 numeric comparison, 2 passkey notification */
 int  bti_auth_answer(int accept, const char *pin);  /* 06 00 [pin] / 06 01 ["0"]: 0 sent */
