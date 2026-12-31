@@ -7,6 +7,8 @@ Open705CN · J140 beta v1.11.54 · SOURCE 17b8b934d252
 备份电台设置和原卡。将以下文件按原路径放在原卡，勿覆盖其他文件。
 IC-705/705J140B1-11-54.dat
 OPEN705/BIRESC.BIN
+OPEN705/WALL/SCOPE.BMP 为可选星云底图，已有个人底图可保留。
+NOTICES 与校验文件仅供电脑查阅，源码 https://github.com/BI1BIF/Open705CN/tree/cn
 若已有 BIRESC.BIN 且哈希相同则保留。若不同，请暂停并核对引导版本。
 只从左侧 Icom 1.40 的 SET → SD Card → Firmware Update 操作，保持供电和原卡。
 无 OTA 包或签名私钥，不会自动刷写。保留实验性发射功能，勿开启 USB 自动发射授权。

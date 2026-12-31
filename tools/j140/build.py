@@ -80,7 +80,7 @@ def build():
     main = pkg.factory(stock)
     dest = args.out / (pkg.TITLE+'.zip')
     pkg.check(not dest.exists(), f'Output exists: {dest}. Use a new --out directory.')
-    run('git','diff','--quiet','HEAD','--','main','tools','dsp','sub','fpga','dsp-dv','research/boot',cwd=ROOT)
+    run('git','diff','--exit-code','--stat','HEAD','--','main','tools','dsp','sub','fpga','dsp-dv','research/boot','tf-card','NOTICE','LICENSE',cwd=ROOT)
     get_inputs(args.cache,args.offline)
     if not args.offline:
         # Empty context - only this Dockerfile goes to the engine.

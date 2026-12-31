@@ -129,7 +129,15 @@ def assemble(root, stock, delta):
 
 
 def deliver(dat, worker, destination):
-    files = {DAT: dat, CARD: worker, 'README.txt': (HERE/'INSTALL.txt').read_bytes()}
+    assets = HERE/'assets'
+    root = HERE.parents[1]
+    wall = 'OPEN705/WALL/SCOPE.BMP'
+    background = verify((root/'tf-card'/wall).read_bytes(),
+                        '2abc3e85345ac37b0cf2d9c27e897d01973c23131162aa517dd8fcd4548e88c3',wall)
+    files = {DAT: dat, CARD: worker, wall: background, 'README.txt': (HERE/'INSTALL.txt').read_bytes()}
+    for path in [root/'LICENSE', root/'NOTICE', root/'main/fonts/nunito/OFL.txt',
+                 root/'docs/cn/PICTOGRAMMERS-LICENSE.txt', assets/'Noto-OFL.txt', assets/'APRS-COPYRIGHT.md']:
+        files['NOTICES/'+path.name] = path.read_bytes()
     files['SHA256.txt'] = ''.join(f'{sha(v).hex()}  {k}\n' for k,v in files.items()).encode()
     with ZipFile(destination,'x',compression=ZIP_STORED) as z:
         for name, data in files.items():
