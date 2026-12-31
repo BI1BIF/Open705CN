@@ -2,7 +2,24 @@
 
 [返回首页](../../README.md) · [基线提交](https://github.com/sq6emm/open705/commit/30599e056d0e8dd3b6aeb00895af7cebaf924d87)
 
-首批研究对应 J140 的 beta v1.11.53。本文把**可以只用本仓库复跑的检查**和**配套实验机工程的历史测量**分开记录。没有用这些数字给实机灵敏度、功率、帧率或延时定标。
+本次源码快照对应日版 J140 beta v1.11.54。公开部分可按[编译指南](BUILD.md)生成 ARM 静态库。本文把**可以只用本仓库复跑的检查**和**配套实验机工程的历史测量**分开记录。没有用这些数字给实机灵敏度、功率、帧率或延时定标。
+
+## .54 变更记录
+
+2026-12-31 · 日版 J140 实验基线 · [与上游 v0.12 至 v0.18 的差异对照](https://github.com/sq6emm/open705/compare/v0.12...v0.18)
+
+本分支选择性移植相关变化，保留自己的双系统、接收配置、频谱、数字语音和 ATV 路径。下表按来源区分，在完整配套工程中验证的内容未必可以仅用公开库重放。
+
+| 来源 | 本次代码变化 | 核验边界 |
+| --- | --- | --- |
+| Open705CN | [前台像素处理](../../main/firmware/rtcore/atv_pixels.inc)与[亮度 RTL](../../research/atv/rtl/atv_luma.v)，黑白和彩色都保留图声同收和独立伴音 | ARM 回放覆盖 27 组画面、8 组并行图声。实机运动细节、持续伴音和操作响应仍需测量 |
+| v0.13 | 蓝牙配对窗口 120 秒、CI-V、关机充电和 CW Ultimatic | 模型检查配对、断开与读频。充电和外设兼容性未实测 |
+| v0.14 | CESSB 默认开启、默认电平 6 dB，保留已存配置。引入 WAV 相关源码 | 未开放任意 WAV 调试发射 |
+| v0.15 | EEPROM 校准分组回退、缺 PA 偏置时提示并阻止发射 | 使用合成异常组回放，未对实机重新标定 |
+| v0.16–v0.17 | Po 映射、可选功率表校正、AM 载波比例。接收态仍按目标功率预置，区分手咪、数字和 USB 路径 | 表校正默认关闭。未放宽保护，实际功率、起速和过冲未验 |
+| v0.18 | [FreeDV RADE 带通 NEON](../../main/rade/port/rade_bpf_neon.c)和权重对齐 | 模型中与 C 参考输出逐位一致，不等于实机空口验证 |
+
+The J140 beta v1.11.54 source snapshot includes ATV pixel processing with audio, selected upstream radio and calibration updates, and RADE optimizations. It is intended for offline research. No installable release accompanies this update.
 
 ## 代码导航
 
@@ -26,9 +43,9 @@ make -s -C main/firmware boundary
 bash research/atv/check.sh
 ```
 
-| 检查 | 初次整理时的结果 | 不能由此推断 |
+| 检查 | .54 源码检查结果 | 不能由此推断 |
 | --- | --- | --- |
-| 中英文菜单 | 251 个名称、173 个选项值通过查表、顺序与非空检查 | 所有语言都能完整排版 |
+| 中英文菜单 | 253 个名称、173 个选项值通过查表、顺序与非空检查 | 所有语言都能完整排版 |
 | 背光 | 模拟活动、计时回绕、关屏与唤醒 | 环境光传感器标定 |
 | SSTV | 23 种 VIS 扫描结果完成，输出在 `evidence/digi` | 弱信号下实际解码率 |
 | 应用依赖 | Makefile 的 boundary 检查通过 | 整机可构建或可刷写 |
@@ -40,7 +57,7 @@ bash research/atv/check.sh
 
 PAL 色副载波约 4.434 MHz。+4.5 MHz 伴音与之很近，实验中曾出现亮度锁定而无彩色的情况。比较时应固定同一组彩条、图像载频和接收增益，只改变伴音偏移。525 行路径的历史回放只覆盖单色，不能据此认定 NTSC 彩色可用。
 
-在配套工程的 G7 对照中，黑白和彩色使用相同的 PAL D/K 亮度输入和 +6.5 MHz 伴音。每路输入 1.2 秒，均绘制 14 幅，开始送音后得到 48,000 个 48 kHz 样本。两路 PCM 逐字节相同。这个对照只检查两条路径的一致性，未测真实扬声器延时。首页彩条来自这一代台架，未把示意图嵌入接收路径。
+在配套工程的 G7 对照中，黑白和彩色使用相同的 PAL D/K 亮度输入和 +6.5 MHz 伴音。每路输入 1.2 秒，均绘制 14 幅，开始送音后得到 48,000 个 48 kHz 样本。两路 PCM 逐字节相同。这个对照只检查两条路径的一致性，未测真实扬声器延时。
 
 ## 数字语音与启动
 
@@ -60,4 +77,4 @@ python3 tools/pack_ink.py /tmp/cn-font.inc > /tmp/bi_ink.h
 ```
 
 - APRS 保留 D-PRS 资源编号、叠字和绘制逻辑。未随源码分发电台图像或[逐项授权不同的补充图案](https://github.com/hessu/aprs-symbols/blob/f2286a9cd43eb6ba4501250b4c39fff111e3796c/COPYRIGHT.md)，缺图时走通用站点逻辑。
-- 截图对应多个实验阶段。`meter`、`bands`、`filters` 来自 .48，`nebula`、`function` 来自 .49，其余来自 .53。星云底图为生成的示例素材，台架从模拟 TF 卡加载，频谱曲线由固件绘制。
+- 截图来自 480 × 272 固件台架。波段和滤波器为 .48。星云 FM、引导、主题、菜单、APRS、地图、语音和 ATV 等为 .54 的回放。图像不代表实测收发性能。地图数据来自 [© OpenStreetMap contributors](https://www.openstreetmap.org/copyright)，遵循 ODbL，仓库没有附带地图数据库。

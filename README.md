@@ -1,39 +1,84 @@
 # Open705CN
 
-**IC-705 中英文实验固件 · 源码与接收研究**  
-[研究笔记与离线测试](docs/cn/RESEARCH.md) · [界面源码](main/firmware/app/) · [ATV 研究](research/atv/) · [上游 SQ6EMM/open705](https://github.com/sq6emm/open705)
+**IC-705 中英文实验固件** · [自己编译](docs/cn/BUILD.md) · [首次安装与 TF 卡](docs/cn/INSTALL.md) · [研究记录](docs/cn/RESEARCH.md) · [上游项目](https://github.com/sq6emm/open705)
 
-| 中文主屏 · 星云与频谱 | English · 暖光指针表 |
+| 中文 · 70 cm 调频 | English · 40 m USB |
 | :---: | :---: |
-| ![中文主屏，紫蓝星云底图与青绿色频谱](docs/cn/screens/nebula.png) | ![English home screen with an analogue meter](docs/cn/screens/meter.png) |
+| ![中文分格表、星云与频谱](docs/cn/screens/nebula.png) | ![English home screen with a warm analogue meter](docs/cn/screens/meter.png) |
 
-Open705CN 由 **BI1BIF** 基于 **SQ6EMM** 的开源项目开发。我们在 IC-705 的 480 × 272 屏幕上重新安排频率、仪表和操作入口，同时研究数字语音、频谱刷新、模拟电视图声同收与双系统启动。
+Open705CN 由 **BI1BIF** 基于 **SQ6EMM** 的 [open705](https://github.com/sq6emm/open705) 开发。我们为 IC-705 的 **480 × 272** 屏幕重排了主屏、触控菜单和实体键入口，加入中英文切换、仪表组合、星云底图、APRS 小地图、模拟电视图声同收和双系统引导。
 
 > [!WARNING]
-> **实验阶段，只公开研究和代码。** 本仓库不提供完整刷机包、OTA 更新或可直接安装的 Release。**不保证接收或发射性能**，包括灵敏度、频率准确度、功率、杂散、频谱纯度和保护动作。请先阅读[风险说明](#风险说明)。
+> **当前只公开源码与研究资料。** Releases 暂无固件，本仓库不提供首装 DAT 或 OTA。实验固件不保证收发性能，包括灵敏度、频率准确度、输出功率、杂散、频谱纯度和保护动作。使用前请阅读[风险说明](#风险说明)。
 
-Experimental bilingual firmware research for the Icom IC-705, forked from [sq6emm/open705](https://github.com/sq6emm/open705). **Source only. No firmware downloads. No warranty or assurance of RX/TX performance.** The screenshots below include simulated signals. This is an independent project.
+Experimental bilingual firmware research for the Icom IC-705. **Source only. No flashable release or warranty of RX/TX performance.** The gallery shows native firmware renders with simulated inputs.
 
-## 界面一览
+## 选颜色，也选仪表
 
-图片来自 beta v1.11.48 至 v1.11.53 的机内界面台架，均保留 480 × 272 原始像素。点图可看原图。信号、呼号、传播提示及彩条含模拟输入，不能据此判断实机指标。
+从 **MENU → 显示** 切换语言、主题色、主屏样式和 S 表。可选分格表或三种指针表，轻触表盘选择接收和发射时分别查看的项目。主题色用于频谱和选中项，接收、禁发和电池状态保留独立颜色。
 
-| FUNCTION · 常用功能 | 模式 · 数字语音直达 |
+| 显示 → 主题色 | 频谱 → 频谱底图 |
 | :---: | :---: |
-| ![图标与中英文标签组成的快捷键](docs/cn/screens/function.png) | ![模拟和数字模式选择](docs/cn/screens/mode.png) |
-| **波段选择 · 传播提示** | **滤波器 · 通带示意** |
-| ![按波段选择常用频率](docs/cn/screens/bands.png) | ![FM 滤波器选项与通带曲线](docs/cn/screens/filters.png) |
-| **短波 · 常用模式分布** | **DMR · 通话信息与频谱** |
-| ![40 米波段和 FT8 频点](docs/cn/screens/hf.png) | ![DMR ID、通话组与频谱](docs/cn/screens/dmr.png) |
-| **ATV · PAL 彩条回放** | **ATV · 图像与伴音设置** |
-| ![模拟电视彩条与接收侧栏](docs/cn/screens/pal.png) | ![ATV picture and sound settings](docs/cn/screens/av-menu.png) |
+| ![主题色列表与五条预览色带](docs/cn/screens/theme.png) | ![底图开关、文件、亮度与读取状态](docs/cn/screens/wall.png) |
+| **蓝色 · 7.074 MHz** | **琥珀黄 · 同一频点** |
+| ![蓝色频谱与 FT8 频点标识](docs/cn/screens/blue.png) | ![琥珀黄色频谱与 FT8 频点标识](docs/cn/screens/amber.png) |
 
-## 从哪里开始
+**使用默认星云**　下载 [SCOPE.BMP](tf-card/OPEN705/WALL/SCOPE.BMP) 原文件，按仓库 `tf-card/` 下的目录结构放到卡根目录的 `OPEN705/WALL/SCOPE.BMP`。在 **MENU → 频谱 → 第 4 页** 选择文件，打开底图并调整亮度。想保留自己的背景，可将星云另存为 `SCOPE1.BMP` 或 `SCOPE2.BMP` 再选用。支持 480 × 96、24 位无压缩 BMP。底图用于二维接收频谱，不覆盖瀑布和地图。
 
-- **默认分支 `cn`** 源自 [open705 v0.12](https://github.com/sq6emm/open705/tree/30599e056d0e8dd3b6aeb00895af7cebaf924d87)，首次公开整理以日版 J140 的 beta v1.11.53 为研究基线。这里的版本号用于追溯实验，不表示公开发布。
-- **`main`** 保留建立 Fork 时的上游代码。两个分支的版本、模块、引导和安装方式不可混用。[上游原文](UPSTREAM.md)仅作历史参考。
-- **本地复现** 可从[离线测试](docs/cn/RESEARCH.md#离线测试)开始。仓库没有配套整机镜像、签名材料或完整资源包，无法直接复刻测试机上的整包。
-- 欢迎在 [Issues](https://github.com/BI1BIF/Open705CN/issues) 提交复现步骤。请写明分支与提交、机型地区、模式和频谱跨度，遮挡位置、设备序列号和网络凭据。
+## 从常用操作到深度设置
+
+**MENU** 按用途分成五页，依次是常用设置、数字通信、电键与解码、连接与系统、仪表与音效。**FUNCTION** 保留两页图标快捷键，常用收听控制放在第一页，地图、ATV 和解码工具放在第二页。
+
+| MENU · 常用设置 | MENU · 数字通信 |
+| :---: | :---: |
+| ![显示、音频、收发、频谱和波段](docs/cn/screens/common.png) | ![数字语音、FT8 与 FT4、APRS、地图和上报](docs/cn/screens/digital.png) |
+| **FUNCTION · 收听控制** | **FUNCTION · 地图与解码** |
+| ![前置放大、衰减、滤波和频谱](docs/cn/screens/function1.png) | ![地图、收包记录、ATV 与数字解码快捷入口](docs/cn/screens/function.png) |
+
+## 调谐与数字语音
+
+波段页将业余频段、广播和航空入口放在一起。通带图显示滤波器宽度和边界。短波频谱上方标出常用模式区间，数字语音可从模式面板直接选择。
+
+| 波段与传播提示 | 滤波器通带 |
+| :---: | :---: |
+| ![波段面板，传播提示正在等待时钟](docs/cn/screens/bands.png) | ![FM 三档带宽和半宽](docs/cn/screens/filters.png) |
+| **40 m · FT8 频点** | **模式选择** |
+| ![短波频谱上的数据区间与 FT8 标记](docs/cn/screens/hf.png) | ![数字语音、模拟模式、ATV 与数字解码入口](docs/cn/screens/mode.png) |
+| **DMR · 呼叫信息** | **YSF · 接收回放** |
+| ![DMR ID、通话组、色码和频谱](docs/cn/screens/dmr.png) | ![YSF 接收信息与频谱](docs/cn/screens/ysf.png) |
+
+## APRS 消息与离线地图
+
+收到位置报文时，主屏弹窗同时给出对方位置、距离、方向和备注。可以直接快捷回复，或进入台站详情。离线地图需要另备地图数据。
+
+| 收包弹窗 · 小地图与快捷回复 | 离线地图 · 台站位置 |
+| :---: | :---: |
+| ![模拟 APRS 位置包、距离和方位](docs/cn/screens/aprs.png) | ![北京台架示例，台站图标和缩放控制](docs/cn/screens/map.png) |
+
+地图数据 © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright) · ODbL。示例呼号和坐标是测试输入。
+
+## ATV 模拟电视接收
+
+左侧留给 4∶3 画面，右侧显示频率、增益和锁定状态。可以选择图像与伴音、仅图像或仅伴音。PAL 色同步和伴音偏移的实验记录见[图声同收](docs/cn/RESEARCH.md#图声同收)。
+
+| PAL 彩条 · 接收回放 | 图像与伴音设置 |
+| :---: | :---: |
+| ![PAL 彩条及侧边状态栏](docs/cn/screens/pal.png) | ![图声同收、伴音制式、微调和输出选择](docs/cn/screens/av-menu.png) |
+
+## 双系统引导与首次安装
+
+| Bootloader · 选择系统 | Open705CN · 启动进度 |
+| :---: | :---: |
+| ![左侧 Icom J1.40，右侧 Open705CN](docs/cn/screens/boot.png) | ![启动 Open705CN](docs/cn/screens/starting.png) |
+
+**第一次安装先看[起点对照表和 TF 卡目录](docs/cn/INSTALL.md)。** 图中的日版机器已有双系统。左侧原厂 Icom 1.40 是本例的更新入口。仅有原厂系统的机器需要匹配的首装包，不能照用双系统升级文件。
+
+## 源码与复现
+
+- 默认分支 `cn` 起于 [open705 v0.12](https://github.com/sq6emm/open705/tree/30599e056d0e8dd3b6aeb00895af7cebaf924d87)。本次对应 **J140 beta v1.11.54**，已[选择性移植 v0.13–v0.18 的改动](docs/cn/RESEARCH.md)。`main` 保留上游代码，两套安装流程不可混用。
+- [Linux / WSL 编译教程](docs/cn/BUILD.md)提供 ARM 静态库构建和测试命令。公开代码尚缺整机所需的配套镜像、资源和签名材料。
+- 图集来自 .48 至 .54 的原生固件台架，点击可查看 480 × 272 原图。信号、报文和彩条含模拟输入，不能据此推断实机性能。
+- [反馈问题](https://github.com/BI1BIF/Open705CN/issues)时请写明提交、地区、模式和复现步骤，遮挡位置、设备序列号和网络凭据。
 
 ## 风险说明
 
